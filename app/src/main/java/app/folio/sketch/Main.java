@@ -24,9 +24,13 @@ public final class Main extends Activity implements SurfaceHolder.Callback {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private SurfaceView paper;
     private TextView status, instructions, report;
-    private Button start, review, control, clear;
+    private Button start, auto, rearm, review, control, clear;
     private TouchHelper pen;
-    private boolean ready, running, live;
+    private boolean ready, running, sampling;
+    private int trial;
+    private String title, stage;
+    private Object renderer;
+    private ScrollView results;
     private long started;
     private String flags;
     private Counts counts;
@@ -54,7 +58,7 @@ public final class Main extends Activity implements SurfaceHolder.Callback {
     private void enable(Button b,boolean on){b.setEnabled(on);b.setAlpha(on?1f:.36f);}
     private void controls(){
         enable(start,ready&&!running);enable(control,ready&&!running);
-        enable(review,running);enable(clear,ready&&!running);
+        enable(auto,ready&&!running);enable(rearm,ready&&!running);enable(review,sampling);enable(clear,ready&&!running);
     }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
@@ -62,15 +66,19 @@ public final class Main extends Activity implements SurfaceHolder.Callback {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
         root.setPadding(dp(14),dp(9),dp(14),dp(9));
-        root.addView(label("BOOX Ink Test",24,true));
+        root.addView(label("BOOX Ink Test 2",24,true));
         root.addView(label(Build.MODEL+"   /   Android "+Build.VERSION.RELEASE+"   /   Pen SDK 1.5.4",13,false));
-        status=label("Ready",18,true);root.addView(status);
-        instructions=label("Tap Start. Draw 10 lines in the box with your pen. Watch for ink before lifting. Tap Results with a finger or wait 20 seconds.",15,false);
-        root.addView(instructions);
+        status=label("Ready",16,true);status.setLines(1);root.addView(status);
+        instructions=label("Choose a mode. Wait for DRAW, then make 10 pen strokes. Watch for ink before lifting.",15,false);
+        instructions.setLines(2);root.addView(instructions);
         LinearLayout row=new LinearLayout(this);root.addView(row);
-        start=button(row,"Start",true,()->begin(true));
+        auto=button(row,"Auto",true,()->begin("Auto"));
+        start=button(row,"SF",true,()->begin("SF"));
+        rearm=button(row,"Rearm",true,()->begin("Rearm"));
+        control=button(row,"Control",false,()->begin("Control"));
+        row=new LinearLayout(this);root.addView(row);
         review=button(row,"Results",true,()->stop("Stopped"));
-        control=button(row,"Control",false,()->begin(false));
+
         clear=button(row,"Clear",false,this::reset);
         FrameLayout border=new FrameLayout(this);
         border.setBackgroundColor(Color.BLACK);border.setPadding(dp(1),dp(1),dp(1),dp(1));
@@ -80,8 +88,8 @@ public final class Main extends Activity implements SurfaceHolder.Callback {
         border.addView(paper,new FrameLayout.LayoutParams(-1,-1));
         root.addView(border,new LinearLayout.LayoutParams(-1,0,1));
         report=label("",14,false);report.setTypeface(Typeface.MONOSPACE);
-        ScrollView results=new ScrollView(this);results.addView(report);
-        root.addView(results,new LinearLayout.LayoutParams(-1,dp(146)));
+        results=new ScrollView(this);results.addView(report);
+        root.addView(results,new LinearLayout.LayoutParams(-1,dp(222)));
         setContentView(root);
         reset();
     }
@@ -94,51 +102,103 @@ public final class Main extends Activity implements SurfaceHolder.Callback {
     }
     private void reset(){
         status.setText("Ready");
-        instructions.setText("Tap Start. Draw 10 lines in the box with your pen. Watch for ink before lifting. Tap Results with a finger or wait 20 seconds.");
-        report.setText("Only Onyx can display strokes. Android events are counted only.\n\nControl disables Onyx rendering for comparison. Ink is temporary. No strokes are saved.");
+        instructions.setText("Choose a mode. Wait for DRAW, then make 10 pen strokes. Watch for ink before lifting.");
+        report.setText("Auto checks the SDK choice. SF requests the hardware renderer. Rearm enables it again after opening.\nAndroid counts touches only.\n\nControl disables Onyx rendering for comparison. Ink is temporary. No strokes are saved.");
         controls();blank();
     }
-    private void begin(boolean render){
+    // Inspect the bundled pen SDK only. Never create a second native reader.
+    private Object field(Object owner,String type) throws ReflectiveOperationException {
+        for(java.lang.reflect.Field f:owner.getClass().getDeclaredFields()){
+            if(java.lang.reflect.Modifier.isStatic(f.getModifiers()) ||
+                !f.getType().getSimpleName().equals(type))continue;
+            f.setAccessible(true);
+            return f.get(owner);
+        }
+        throw new NoSuchFieldException(type);
+    }
+    private String error(Throwable t){
+        if(t.getCause()!=null)t=t.getCause();
+        return t.getClass().getSimpleName()+" "+String.valueOf(t.getMessage());
+    }
+    private String readerState(){
+        if(renderer==null)return "unknown";
+        try{
+            Object manager=field(renderer,"RawInputManager");
+            if(manager==null)return "no manager";
+            Object reader=field(manager,"RawInputReader");
+            if(reader==null)return "absent";
+            return Boolean.TRUE.equals(reader.getClass().getMethod("isFdValid").invoke(reader))?"valid":"invalid";
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError e){return "? "+error(e);}
+    }
+    private void sample(String when){
+        flags+="\n"+when+" ";
+        try{
+            boolean created=pen.isRawDrawingCreated();
+            flags+=bit(created)+"/"+bit(pen.isRawDrawingInputEnabled())+"/"+bit(pen.isRawDrawingRenderEnabled())
+                +"  reader "+(created?readerState():"unchecked");
+        }catch(RuntimeException|LinkageError e){flags+=error(e);}
+    }
+    private void begin(String mode){
         if(running || !ready || !paper.hasWindowFocus() || paper.getWidth()<2 || paper.getHeight()<2)return;
-        blank();
-        live=render; counts=new Counts(); flags="SDK pending"; running=true;
-        status.setText(render?"Onyx ink   /   20 seconds":"Control   /   20 seconds");
-        instructions.setText("Draw 10 lines in the center. Tap Results with a finger. Ink may disappear when the test ends.");
-        report.setText(render?"Watch the pen tip for instant ink. Counts appear after the test.":"Onyx rendering is off. The box should stay blank.");
-        controls();
-        paper.setKeepScreenOn(true);
+        boolean render=!mode.equals("Control"), retry=mode.equals("Rearm");
+        title="#"+(++trial)+" "+mode+" / requested render "+bit(render);
+        final Counts run=counts=new Counts();
+        flags=title; running=true; sampling=false; renderer=null;
         started=SystemClock.uptimeMillis();
-        ui.postDelayed(timer,20000);
-        // Allow the controls and white surface to reach the display before the SDK takes over.
-        final Counts run=counts;
-        paper.postOnAnimation(()->paper.postOnAnimation(()->{
+        status.setText(title);
+        instructions.setText("Preparing. Wait for DRAW.");
+        report.setText("");results.scrollTo(0,0);blank();controls();
+        paper.setKeepScreenOn(true);
+        paper.postDelayed(()->{
             if(!running || counts!=run)return;
             if(!paper.hasWindowFocus() || !ready){stop("Surface unavailable");return;}
             try{
+                stage="create";
                 Rect area=new Rect(0,0,paper.getWidth(),paper.getHeight());
-                pen=TouchHelper.create(paper,TouchHelper.FEATURE_SF_TOUCH_RENDER,new Reader(run));
-                pen.setLimitRect(area,new ArrayList<Rect>());
-                pen.setStrokeWidth(dp(3));
+                pen=mode.equals("Auto")?TouchHelper.create(paper,new Reader(run)):
+                    TouchHelper.create(paper,TouchHelper.FEATURE_SF_TOUCH_RENDER,new Reader(run));
+                try{
+                    renderer=((java.util.List<?>)field(pen,"List")).get(0);
+                    flags+=" / "+renderer.getClass().getSimpleName();
+                }catch(ReflectiveOperationException|RuntimeException|LinkageError e){flags+=" / renderer ? "+error(e);}
+                if(mode.equals("Auto") && (renderer==null || !renderer.getClass().getSimpleName().equals("SFTouchRender"))){
+                    pen=null;stop("Auto skipped");return;
+                }
+                stage="bounds";
+                if(!retry)pen.setLimitRect(area,new ArrayList<Rect>());
+                stage="open";
                 pen.openRawDrawing();
+                stage="configure";
+                if(retry)pen.setLimitRect(area,new ArrayList<Rect>());
                 pen.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
                 pen.setStrokeColor(Color.BLACK);
                 pen.setStrokeWidth(dp(3));
+                stage="enable";
                 pen.setRawDrawingEnabled(true);
                 if(!render)pen.setRawDrawingRenderEnabled(false);
-                flags="Created "+bit(pen.isRawDrawingCreated())+"  Input "+bit(pen.isRawDrawingInputEnabled())+
-                    "  Render "+bit(pen.isRawDrawingRenderEnabled());
-                if(!pen.isRawDrawingCreated() || !pen.isRawDrawingInputEnabled() ||
-                        pen.isRawDrawingRenderEnabled()!=render)stop("SDK state mismatch");
-            }catch(RuntimeException | LinkageError e){
-                flags=e.getClass().getSimpleName()+" "+String.valueOf(e.getMessage());
+                flags+="\nCreated/Input/Render";
+                sample("Open ");
+                paper.postDelayed(()->{
+                    if(!running || counts!=run)return;
+                    try{
+                        if(retry)pen.forceSetRawDrawingEnabled(true);
+                        sample("Ready");
+                        sampling=true;started=SystemClock.uptimeMillis();
+                        instructions.setText("DRAW 10 lines now. Tap Results or wait 20 s.");
+                        controls();ui.postDelayed(timer,20000);
+                    }catch(RuntimeException|LinkageError e){flags+="\nRearm "+error(e);stop("SDK error");}
+                },600);
+            }catch(RuntimeException|LinkageError e){
+                flags+="\n"+stage+" "+error(e);
                 stop("SDK error");
             }
-        }));
+        },350);
     }
     private static int bit(boolean b){return b?1:0;}
     private void stop(String reason){
         if(!running)return;
-        running=false;
+        running=false; sampling=false;
+        if(pen!=null)sample("End  ");
         ui.removeCallbacks(timer);
         paper.setKeepScreenOn(false);
         TouchHelper old=pen;pen=null;
@@ -147,18 +207,19 @@ public final class Main extends Activity implements SurfaceHolder.Callback {
             try{old.closeRawDrawing();}catch(RuntimeException|LinkageError e){flags+=" / close error";}
         }
         Counts r=counts;
-        status.setText((live?"Onyx ink":"Control")+"   /   "+reason);
-        instructions.setText(r.ends.get()>0?"Onyx reported completed strokes. Compare visible ink with Control.":"No completed Onyx strokes. Note whether ink appeared, then screenshot these counts.");
+        status.setText(title+"   /   "+reason);
+        instructions.setText(reason.equals("Auto skipped")?"SF renderer unconfirmed. Try SF next.":r.ends.get()>0?"Onyx reported completed strokes. Compare visible ink with Control.":"No completed Onyx strokes. Note whether ink appeared, then screenshot these counts.");
+        results.scrollTo(0,0);
         report.setText("Onyx     starts "+r.starts+"   ends "+r.ends+"\n"+
             "         moves "+r.moves+"   lists "+r.lists+"   erase "+r.erasers+"\n"+
             "Android  down "+r.down+"   up "+r.up+"   cancel "+r.cancel+"\n"+
             "         moves "+r.motion+"   fingers "+r.fingers+"\n"+
             flags+"\n"+paper.getWidth()+" x "+paper.getHeight()+" px   /   "+(SystemClock.uptimeMillis()-started)+" ms");
-        controls();paper.invalidate();
+        renderer=null;controls();paper.invalidate();
     }
     // Count touches before dispatch. No event is converted to a path, paint or bitmap.
     @Override public boolean dispatchTouchEvent(MotionEvent e){
-        if(running){
+        if(sampling){
             int a=e.getActionMasked();
             if(a==MotionEvent.ACTION_CANCEL)counts.cancel.incrementAndGet();
             int[] pos=new int[2];paper.getLocationInWindow(pos);
