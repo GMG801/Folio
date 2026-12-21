@@ -1,8 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <uses-permission android:name="android.permission.CAMERA"/>
-    <uses-feature android:name="android.hardware.camera" android:required="false"/>
-    <application android:icon="@drawable/folio" android:theme="@android:style/Theme.NoTitleBar" android:label="Folio" android:allowBackup="false" tools:replace="android:allowBackup,android:label">
-        <activity android:name=".Main" android:configChanges="keyboardHidden|orientation|screenSize" android:exported="true">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove"/>
+    <application android:label="BOOX Ink Test" android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        tools:replace="android:label,android:allowBackup">
+        <activity android:name="app.folio.sketch.Main" android:exported="true"
+            android:screenOrientation="locked">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
