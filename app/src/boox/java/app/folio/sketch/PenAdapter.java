@@ -37,10 +37,26 @@ public final class PenAdapter {
         downs.set(0); ups.set(0); cancels.set(0); rawStarts.set(0); missed.set(0);
     }
     @JavascriptInterface public String stats() {
-        return mode+" · Stylus down "+downs.get()+" / up "+ups.get()+" / canceled "+cancels.get()
-            +" / outside "+missed.get()+" · Onyx starts "+rawStarts.get();
+        return mode+" Â· Stylus down "+downs.get()+" / up "+ups.get()+" / canceled "+cancels.get()
+            +" / outside "+missed.get()+" Â· Onyx starts "+rawStarts.get();
     }
-    private int session;
+    private volatile int session;
+    private volatile float previewWidth;
+    private double pixelRatio;
+
+    // Match the canvas width before pressure. Never clamp the Android path to
+    // the vendor renderer range. Preview snapshots this value at ACTION_DOWN.
+    @JavascriptInterface public void setWidth(int id,double cssWidth) {
+        if(!Double.isFinite(cssWidth) || cssWidth<=0)return;
+        web.post(()->{
+            if(id!=session || helper==null)return;
+            previewWidth=(float)(cssWidth*pixelRatio);
+            try { helper.setStrokeWidth(sdkWidth()); }
+            catch(RuntimeException | LinkageError ignored) { /* Keep Android input available. */ }
+        });
+    }
+    private float sdkWidth(){return Math.max(1f,Math.min(128f,previewWidth));}
+
     private volatile int generation;
     private final Runnable timeout = () -> fail();
 
@@ -63,6 +79,8 @@ public final class PenAdapter {
             session = id;
             if (!web.isShown() || !web.hasWindowFocus() || viewport <= 0) { fail(); return; }
             double scale = web.getWidth()/viewport;
+            pixelRatio=scale;
+            previewWidth=(float)(width*scale);
             Rect rect = new Rect((int)Math.ceil(x*scale),(int)Math.ceil(y*scale),
                 (int)Math.floor((x+w)*scale),(int)Math.floor((y+h)*scale));
             if (!rect.intersect(0,0,web.getWidth(),web.getHeight())) { fail(); return; }
@@ -73,12 +91,11 @@ public final class PenAdapter {
                 helper.setLimitRect(rect,new ArrayList<Rect>());
                 helper.openRawDrawing();
                 helper.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
-                helper.setStrokeWidth((float)Math.max(1,Math.min(128,width*scale)));
+                helper.setStrokeWidth(sdkWidth());
                 helper.setStrokeColor(Color.BLACK);
                 helper.setRawDrawingEnabled(true);
                 if (!helper.isRawDrawingCreated() || !helper.isRawDrawingRenderEnabled()
                         || !helper.isRawDrawingInputEnabled()) { fail(); return; }
-                final float px = (float)Math.max(1,Math.min(128,width*scale));
                 mode="Overlay";
                 if(lowLatency && Build.VERSION.SDK_INT>=33 && web.isHardwareAccelerated()
                         && web.getParent() instanceof ViewGroup) {
@@ -87,7 +104,7 @@ public final class PenAdapter {
                         mode="Front buffer";
                     } catch(RuntimeException | LinkageError ignored) {front=null;}
                 }
-                web.setOnTouchListener((v,event) -> input.motion(event,px));
+                web.setOnTouchListener((v,event) -> input.motion(event,previewWidth));
                 web.evaluateJavascript("booxReady("+session+")",null);
             } catch (RuntimeException | LinkageError ex) { fail(); }
         });
