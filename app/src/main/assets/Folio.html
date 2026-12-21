@@ -205,7 +205,11 @@ function labelPlanes(){
 try{let p=JSON.parse(localStorage.folioPrefs);if(p){fastStylus=p.fastStylus??true;minWidth=p.minWidth??65;planeLabels=p.planeLabels??true;screenPattern=p.screenPattern??true;patternPressure=p.patternPressure??false;stylus=p.stylus;units=p.units;colors=p.colors;slot=p.slot;ink=colors[slot]}}catch{}
 let booxSession=0,booxSequence=0,booxWanted=false,booxTimer,booxFrame,booxOffset;
 // The same physical stroke can reach both WebView and the Onyx reader.
-let booxRecent=[];
+let booxRecent=[],booxStats={raw:0,android:0,web:0,begins:0};
+function booxInfo(){
+ const s=booxStats;
+ return '<p>Since Start BOOX pen<br>Onyx strokes: '+s.raw+' · Android stylus: '+s.android+' · WebView pen: '+s.web+'<br>Raw pen starts seen: '+Math.max(s.raw,s.begins)+'</p>'
+}
 function rememberBoox(source,start,end){
  booxRecent.push({source,start,end,time:performance.now()});
  if(booxRecent.length>24)booxRecent.shift()
@@ -236,7 +240,7 @@ function startBoox(){
  if(!window.BooxInk)return;
  if(!current||recording||active||V.srcObject||anchors.length||draft||arrangement)return alert('Finish the current operation first.');
  if(Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return alert('Tap Normal before starting BOOX pen.');
- booxWanted=true;eink=true;fastStylus=true;
+ booxStats={raw:0,android:0,web:0,begins:0};booxWanted=true;eink=true;fastStylus=true;
  document.body.classList.add('booxMode');
  $('#booxStatus').textContent='BOOX paused';
  hide();fastInput();draw();resumeBoox()
@@ -281,13 +285,20 @@ document.addEventListener('pointerdown',e=>{
 document.addEventListener('click',()=>{if(booxWanted)resumeBoox()});
 document.addEventListener('pointerup',()=>{if(booxWanted)resumeBoox()});
 document.addEventListener('pointercancel',()=>{if(booxWanted)resumeBoox()});
-function onBooxStroke(id,samples){
+function onBooxStroke(id,samples,source='native',begins=0){
  if(!id||id!==booxSession||tool!=="Pen"||!current||!Array.isArray(samples)||!samples.length)return false;
  const screen=([x,y])=>[x+booxOffset[0],y+booxOffset[1]];
  const start=screen(samples[0]),end=screen(samples.at(-1));
  clearTimeout(booxTimer);
- $('#booxStatus').textContent='BOOX • on';
- if(pairedBoox('native',start,end))return true;
+ if(source==='native'){
+  booxStats.raw++;
+  $('#booxStatus').textContent='BOOX • Onyx'
+ }else{
+  booxStats.android++;
+  booxStats.begins=Math.max(booxStats.begins,begins)
+ }
+ if(pairedBoox(source,start,end))return true;
+ if(source==='android')$('#booxStatus').textContent='BOOX • Android';
  // If Android is still previewing this stroke, it will commit on pointerup.
  if(active?.pen&&active.fast&&Math.hypot(active.start[0]-start[0],active.start[1]-start[1])<14){
   active.onyxSeen=true;return true
@@ -308,7 +319,7 @@ function onBooxStroke(id,samples){
  historyBack.push({append:strokes.length});if(historyBack.length>25)historyBack.shift();forward=[];
  D.s.push(...strokes);
  for(let s of strokes)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j,g));
- rememberBoox('native',start,end);
+ rememberBoox(source,start,end);
  queueSave();return true
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)leaveBoox()});
@@ -1098,7 +1109,7 @@ c.onpointerup=e=>{
    if(pairedBoox('web',active.start,active.last)){
     clearLive();tmp=[];active=null;fingers.delete(e.pointerId);draw();return
    }
-   rememberBoox('web',active.start,active.last);
+   booxStats.web++;rememberBoox('web',active.start,active.last);
    $('#booxStatus').textContent='BOOX • web'
   }
   endFast();fingers.delete(e.pointerId);return
@@ -1121,7 +1132,7 @@ Curve:btn('Smooth freehand',"choose('Curve')")+btn('Spline',"choose('Spline')")+
 Shapes:'<div id=shapeGrid>'+shapes.map(n=>btn(n==='Triangle'?'Equilateral':n==='Semicircle'?'Drag semicircle':n,"choose('"+n+"')")).join('')+'</div><label>Polygon sides<select onchange="sides=+this.value">'+range(10).map(i=>'<option '+(sides===i+3?'selected':'')+'>'+(i+3)+'</option>').join('')+'</select></label><p>Drag between opposite corners for rectangles, squares and ellipses. Drag from center to edge for circles, equilateral triangles and polygons. Right triangle · Tap the 90° corner, the end of the base, then the height along the dashed guide. For a 3-point triangle, tap each corner. For a semicircle, draw its diameter. Reverse direction to flip the arc.</p>',
 Palette:'<div id=colors>'+colors.map((v,i)=>'<button aria-label="'+v+'" class="'+(i===slot?'on':'')+'" onclick="pick('+i+')"><span class=chip style="background:'+v+'"></span></button>').join('')+'</div><p>Tap a swatch to draw. Change the active swatch below.</p><label><strong id=hex>'+ink+'</strong><input type=color value="'+ink+'" oninput="recolor(this.value)"></label>'+btn('Done','hide()'),
 Scale:'<p>Display units</p>'+Object.keys(factors).map(u=>btn((units===u?'✓ ':'')+u,"units='"+u+"';prefs();draw();panel('Scale')")).join('')+'<p>Grid spacing is '+measure(10)+'. The scale bar measures distances parallel to the screen. Use Normal for a true-scale view of the plane.</p>',
-Ink:(window.BooxInk?btn(booxWanted?'Stop BOOX pen':'Start BOOX pen',booxWanted?'leaveBoox();hide()':'startBoox()')+'<p>Solid Pen uses Onyx in the center of the canvas. Fingers keep their normal behavior. “On” confirms native input. “Web” means Android drew the stroke while Onyx remains ready. Other tools use Android input.</p>':'')+'<label>Fast pen (Android)<input type=checkbox '+(fastStylus?'checked':'')+' onchange="fastStylus=this.checked;fastInput();prefs()"></label><p>With E-ink mode on, request unbuffered pen input and hide the length readout while writing. Turn off if strokes become jittery.</p><label>Stylus draws · Fingers navigate<input type=checkbox '+(stylus?'checked':'')+' onchange="stylus=this.checked;prefs()"></label><p>One finger orbits. Two fingers pan and pinch to zoom. Turn off to draw with touch.</p>'+slider('Width','brushSize',brushSize,24,1)+slider('Pressure','pressure',pressure,100)+'<label>Min. width <output id=minLabel>'+minWidth+'%</output><input type=range min=10 max=100 value="'+minWidth+'" oninput="minWidth=+this.value;document.querySelector(&quot;#minLabel&quot;).value=minWidth+&quot;%&quot;;prefs()"></label>'+'<label>Color<input type=color value="'+ink+'" oninput="recolor(this.value)"></label>'+['Solid','Dash','Dots'].map(n=>btn((pattern===n?'✓ ':'')+n,"pattern='"+n+"';panel('Ink')")).join('')+'<label>Even spacing on screen<input type=checkbox '+(screenPattern?'checked':'')+' onchange="screenPattern=this.checked;prefs();draw()"></label><label>Pressure on dashes and dots<input type=checkbox '+(patternPressure?'checked':'')+' onchange="patternPressure=this.checked;prefs();draw()"></label><p>For patterned pen strokes, screen spacing adjusts as you orbit. Turn it off to keep marks fixed in 3D. Solid ink always uses the pressure slider.</p><p>Curve smooths a freehand gesture. Mirror reflects across the active plane’s vertical axis.</p>',
+Ink:(window.BooxInk?btn(booxWanted?'Stop BOOX pen':'Start BOOX pen',booxWanted?'leaveBoox();hide()':'startBoox()')+booxInfo()+'<p>Test solid Pen in the center. Onyx means raw samples arrived. Android uses a native preview. Web uses the browser canvas. Counts can overlap when both readers report a stroke.</p>':'')+'<label>Fast pen (Android)<input type=checkbox '+(fastStylus?'checked':'')+' onchange="fastStylus=this.checked;fastInput();prefs()"></label><p>With E-ink mode on, request unbuffered pen input and hide the length readout while writing. Turn off if strokes become jittery.</p><label>Stylus draws · Fingers navigate<input type=checkbox '+(stylus?'checked':'')+' onchange="stylus=this.checked;prefs()"></label><p>One finger orbits. Two fingers pan and pinch to zoom. Turn off to draw with touch.</p>'+slider('Width','brushSize',brushSize,24,1)+slider('Pressure','pressure',pressure,100)+'<label>Min. width <output id=minLabel>'+minWidth+'%</output><input type=range min=10 max=100 value="'+minWidth+'" oninput="minWidth=+this.value;document.querySelector(&quot;#minLabel&quot;).value=minWidth+&quot;%&quot;;prefs()"></label>'+'<label>Color<input type=color value="'+ink+'" oninput="recolor(this.value)"></label>'+['Solid','Dash','Dots'].map(n=>btn((pattern===n?'✓ ':'')+n,"pattern='"+n+"';panel('Ink')")).join('')+'<label>Even spacing on screen<input type=checkbox '+(screenPattern?'checked':'')+' onchange="screenPattern=this.checked;prefs();draw()"></label><label>Pressure on dashes and dots<input type=checkbox '+(patternPressure?'checked':'')+' onchange="patternPressure=this.checked;prefs();draw()"></label><p>For patterned pen strokes, screen spacing adjusts as you orbit. Turn it off to keep marks fixed in 3D. Solid ink always uses the pressure slider.</p><p>Curve smooths a freehand gesture. Mirror reflects across the active plane’s vertical axis.</p>',
 Planes:'<label>Names on canvas<input type=checkbox '+(planeLabels?'checked':'')+' onchange="planeLabels=this.checked;prefs();draw()"></label><p>Tap a plane to face it.</p>'+D.planes.map((p,i)=>'<div class=planeRow>'+btn((i===D.i?'✓ ':'')+escapeName(p[0]),'D.i='+i+';face();save()')+btn('Rename','editName('+i+')')+'</div>').join('')+'<hr>'+btn('Draw plane',"choose('Plane')")+btn('From view','newPlane()')+'<p>Drag a line on the grid. The new plane starts edge-on, extending along your view. Adjust the angle or tap Draw here to start. Camera restores the original angle.</p>'+btn('Offset copy','offsetPlane()')+check('Show grid','grid',grid),
 Scene:'<label>E-ink mode<input type=checkbox '+(eink?'checked':'')+' onchange="eink=this.checked;fastInput();draw()"></label>'+check('Guide grid','grid',grid)+'<p>Turn off E-ink to preview depth lighting, glow and focus.</p>'+slider('Lighting','light',light,100)+slider('Glow','glow',glow,18)+slider('Depth blur','blur',blur,10)+btn('Camera overlay','camera()')+btn('Stop camera','stopCam()')+'<p>Two fingers pan and zoom. Orbit rotates the sketch. Fit returns to the angled view.</p>'+btn('Load camera sketch','example()'),
 Edit:btn('Linear pattern',"startArray(false)")+btn('Circular pattern',"startArray(true)")+'<p>'+selected.size+' strokes selected. Use Select to tap strokes, or tap empty space to clear.</p>'+btn('All',"selected=new Set(D.s);panel('Edit');draw()")+btn('Clear',"selected.clear();panel('Edit');draw()")+btn('Group',"edit('group')")+btn('Ungroup',"edit('ungroup')")+btn('Rotate 15°',"edit('rotate')")+btn('Larger',"edit('up')")+btn('Smaller',"edit('down')")+btn('Delete',"edit('delete')")+'<hr>'+check('Move in depth','depth',depth)+slider('Liquify radius','radius',radius,180,10)+'<p>Liquify affects selected strokes, or all strokes when none are selected.</p>'+btn('Remove last image','checkpoint();D.images.pop();save();draw()'),
