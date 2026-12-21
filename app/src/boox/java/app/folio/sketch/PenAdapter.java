@@ -5,6 +5,7 @@ import android.os.Build;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import com.onyx.android.sdk.pen.*;
+import com.onyx.android.sdk.pen.data.TouchPointList;
 import com.onyx.android.sdk.data.note.*;
 import java.util.ArrayList;
 import java.util.Locale;
