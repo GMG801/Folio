@@ -204,6 +204,16 @@ function labelPlanes(){
 }
 try{let p=JSON.parse(localStorage.folioPrefs);if(p){fastStylus=p.fastStylus??true;minWidth=p.minWidth??65;planeLabels=p.planeLabels??true;screenPattern=p.screenPattern??true;patternPressure=p.patternPressure??false;stylus=p.stylus;units=p.units;colors=p.colors;slot=p.slot;ink=colors[slot]}}catch{}
 let booxSession=0,booxSequence=0,booxWanted=false,booxTimer,booxFrame,booxOffset;
+// CSS pixels per drawing unit. The native adapter applies the device scale once.
+let lastBooxWidth=0;
+function cameraScale(){return Math.min(W*.78,H*.83)/440*scale}
+function syncBooxWidth(){
+ if(!booxSession)return;
+ const width=brushSize*cameraScale();
+ if(!Number.isFinite(width)||width<=0||width===lastBooxWidth)return;
+ window.BooxInk.setWidth(booxSession,width);
+ lastBooxWidth=width
+}
 // The same physical stroke can reach both WebView and the Onyx reader.
 let frontInk=localStorage.getItem('folioFrontInk')!=='off';
 let booxRecent=[],booxStats={raw:0,android:0,web:0,begins:0};
@@ -268,7 +278,8 @@ function resumeBoox(){
   const id=booxSession=++booxSequence;
   $('#booxStatus').textContent='BOOX…';
   booxTimer=setTimeout(()=>booxFailed(id),10000);
-  try{window.BooxInk.start(id,left,top,right-left,bottom-top,innerWidth,brushSize*S,pressure/100,minWidth/100,frontInk)}
+  lastBooxWidth=brushSize*cameraScale();
+  try{window.BooxInk.start(id,left,top,right-left,bottom-top,innerWidth,lastBooxWidth,pressure/100,minWidth/100,frontInk)}
   catch{booxFailed(id)}
  })
 }
@@ -775,7 +786,7 @@ function arrayGuide(){
 }
 function render(){
 $('#dims').hidden=true;
-frame=0;S=Math.min(W*.78,H*.83)/440*scale;
+frame=0;S=cameraScale();syncBooxWidth();
 if(V.srcObject)g.clearRect(0,0,W,H);else{g.fillStyle=eink?'white':'#f8f8f4';g.fillRect(0,0,W,H)}
 let [name,o,u,v]=P(),edge=Math.abs(dot(cross(u,v),N))<.04;
 $('#labelToggle').classList.toggle('on',planeLabels);$('#labelToggle').setAttribute('aria-pressed',String(planeLabels));ruler();$('#note').hidden=!!draft;$('#scale').hidden=!!draft||tool==='Spline';
