@@ -17,6 +17,8 @@ android {
 // Separate build to keep native libraries out of the portable APK.
 if (providers.gradleProperty('boox').isPresent()) {
     android.sourceSets.main.java.srcDir 'src/boox/java'
+    // Both Onyx pen libraries bundle the shared C++ runtime for each ARM ABI.
+    android.packaging.jniLibs.pickFirsts.add('lib/*/libc++_shared.so')
     // Onyx Base references old JCenter artifacts. Hugo is only a tracing annotation.
     configurations.configureEach {
         exclude group: 'com.jakewharton.hugo.fix', module: 'hugo-annotations'
