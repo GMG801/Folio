@@ -4,7 +4,9 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
-import android.graphics.Path;
+import android.view.ViewGroup;
+import androidx.graphics.lowlatency.LowLatencyCanvasView;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
@@ -26,6 +28,18 @@ import org.json.JSONArray;
 public final class PenAdapter {
     private final WebView web;
     private TouchHelper helper;
+    private Front front;
+    private volatile String mode="Off";
+    private final AtomicInteger downs=new AtomicInteger(), ups=new AtomicInteger(),
+        cancels=new AtomicInteger(), rawStarts=new AtomicInteger(), missed=new AtomicInteger();
+
+    @JavascriptInterface public void resetStats() {
+        downs.set(0); ups.set(0); cancels.set(0); rawStarts.set(0); missed.set(0);
+    }
+    @JavascriptInterface public String stats() {
+        return mode+" · Stylus down "+downs.get()+" / up "+ups.get()+" / canceled "+cancels.get()
+            +" / outside "+missed.get()+" · Onyx starts "+rawStarts.get();
+    }
     private int session;
     private volatile int generation;
     private final Runnable timeout = () -> fail();
@@ -42,7 +56,8 @@ public final class PenAdapter {
     @JavascriptInterface public void stop() { web.post(this::close); }
 
     @JavascriptInterface public void start(int id, double x, double y, double w,
-                                            double h, double viewport, double width) {
+                                            double h, double viewport, double width,
+                                            double sensitivity, double floor, boolean lowLatency) {
         web.post(() -> {
             close();
             session = id;
@@ -53,7 +68,7 @@ public final class PenAdapter {
             if (!rect.intersect(0,0,web.getWidth(),web.getHeight())) { fail(); return; }
             try {
                 int token = generation;
-                Input input = new Input(token,rect,scale);
+                Input input = new Input(token,rect,scale,sensitivity,floor);
                 helper = TouchHelper.create(web,TouchHelper.FEATURE_SF_TOUCH_RENDER,input);
                 helper.setLimitRect(rect,new ArrayList<Rect>());
                 helper.openRawDrawing();
@@ -64,6 +79,14 @@ public final class PenAdapter {
                 if (!helper.isRawDrawingCreated() || !helper.isRawDrawingRenderEnabled()
                         || !helper.isRawDrawingInputEnabled()) { fail(); return; }
                 final float px = (float)Math.max(1,Math.min(128,width*scale));
+                mode="Overlay";
+                if(lowLatency && Build.VERSION.SDK_INT>=33 && web.isHardwareAccelerated()
+                        && web.getParent() instanceof ViewGroup) {
+                    try {
+                        front=new Front((ViewGroup)web.getParent());
+                        mode="Front buffer";
+                    } catch(RuntimeException | LinkageError ignored) {front=null;}
+                }
                 web.setOnTouchListener((v,event) -> input.motion(event,px));
                 web.evaluateJavascript("booxReady("+session+")",null);
             } catch (RuntimeException | LinkageError ex) { fail(); }
@@ -74,6 +97,7 @@ public final class PenAdapter {
         web.setOnTouchListener(null);
         for (Preview preview:previews) web.getOverlay().remove(preview);
         previews.clear();
+        if(front!=null){front.detach();front=null;}
         web.removeCallbacks(timeout);
         TouchHelper old=helper;
         helper=null;
@@ -113,38 +137,80 @@ public final class PenAdapter {
         } catch (RuntimeException | LinkageError ex) { fail(); }
     }
 
-    // A native overlay is used only when Android delivers stylus events.
-    // Onyx may deliver the same stroke independently, or consume it entirely.
+    // Immutable segments cross from the UI thread to AndroidX's drawing thread.
+    private static final class Segment {
+        final float x,y,x2,y2,width;
+        Segment(float x,float y,float x2,float y2,float width){
+            this.x=x;this.y=y;this.x2=x2;this.y2=y2;this.width=width;
+        }
+        void draw(Canvas c,Paint p){
+            p.setStrokeWidth(width);
+            if(x==x2 && y==y2)c.drawPoint(x,y,p);
+            else c.drawLine(x,y,x2,y2,p);
+        }
+    }
+    private static Paint penPaint(){
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.BLACK);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        return paint;
+    }
+    private static final class Front implements LowLatencyCanvasView.Callback {
+        final ViewGroup parent;
+        final LowLatencyCanvasView layer;
+        final ConcurrentLinkedQueue<Segment> queue=new ConcurrentLinkedQueue<>();
+        final Paint paint=penPaint();
+        Front(ViewGroup parent){
+            this.parent=parent;
+            layer=new LowLatencyCanvasView(parent.getContext());
+            layer.setClickable(false);
+            layer.setFocusable(false);
+            layer.setRenderCallback(this);
+            parent.addView(layer,new ViewGroup.LayoutParams(-1,-1));
+        }
+        @Override public void onDrawFrontBufferedLayer(Canvas c,int w,int h){
+            Segment segment;
+            while((segment=queue.poll())!=null)segment.draw(c,paint);
+        }
+        @Override public void onRedrawRequested(Canvas c,int w,int h){
+            // Permanent strokes are already in the WebView underneath.
+        }
+        void clear(){queue.clear();layer.clear();}
+        void detach(){queue.clear();parent.removeView(layer);}
+    }
     private final ArrayList<Preview> previews=new ArrayList<>();
     private final class Preview extends Drawable {
-        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final Path path=new Path();
+        final Paint paint=penPaint();
+        final ArrayList<Segment> segments=new ArrayList<>();
         final JSONArray samples=new JSONArray();
         final int pointer;
+        final float base;
+        float x,y,factor=1;
+        int sent;
         final long down=SystemClock.uptimeMillis();
         boolean visible;
         Preview(int pointer,float width) {
-            this.pointer=pointer;
-            paint.setColor(Color.BLACK);
-            paint.setStrokeWidth(width);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStyle(Paint.Style.STROKE);
+            this.pointer=pointer;base=width;
             setBounds(0,0,web.getWidth(),web.getHeight());
         }
         void show() {
             if(!visible){
                 previews.add(this);
-                web.getOverlay().add(this);
+                if(front==null)web.getOverlay().add(this);
                 visible=true;
             }
-            invalidateSelf();
+            if(front==null){invalidateSelf();return;}
+            if(sent==segments.size())return;
+            while(sent<segments.size())front.queue.add(segments.get(sent++));
+            front.layer.renderFrontBufferedLayer();
         }
         void finish(){
-            if(previews.remove(this))web.getOverlay().remove(this);
+            if(!previews.remove(this))return;
+            if(front==null)web.getOverlay().remove(this);
+            else if(previews.isEmpty())front.clear();
             visible=false;
         }
-        @Override public void draw(Canvas canvas){canvas.drawPath(path,paint);}
+        @Override public void draw(Canvas canvas){for(Segment s:segments)s.draw(canvas,paint);}
         @Override public void setAlpha(int alpha){paint.setAlpha(alpha);}
         @Override public void setColorFilter(ColorFilter f){paint.setColorFilter(f);}
         @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
@@ -153,7 +219,7 @@ public final class PenAdapter {
     private final class Input extends RawInputCallback {
         final int token;
         final Rect rect;
-        final double scale;
+        final double scale,sensitivity,floor;
         JSONArray points;
         Preview preview;
         final AtomicInteger begins=new AtomicInteger();
@@ -161,8 +227,15 @@ public final class PenAdapter {
         volatile boolean rawActive;
         void add(Preview line,float x,float y,float pressure) {
             if(!rect.contains((int)x,(int)y))return;
-            if(line.samples.length()==0)line.path.moveTo(x,y);
-            line.path.lineTo(x,y);
+            boolean first=line.samples.length()==0;
+            if(!first && x==line.x && y==line.y)return;
+            pressure=Math.min(1f,pressure);
+            float f=pressure>0?(float)Math.max(floor,1+sensitivity*(1.8*pressure-.9)):line.factor;
+            if(!first && f<line.factor)f=line.factor*.86f+f*.14f;
+            line.factor=f;
+            if(first){line.x=x;line.y=y;}
+            line.segments.add(new Segment(line.x,line.y,x,y,Math.max((float)(.6*scale),line.base*f)));
+            line.x=x;line.y=y;
             try {
                 line.samples.put(new JSONArray().put((x-rect.left)/scale)
                     .put((y-rect.top)/scale).put(Math.min(1f,pressure)));
@@ -172,10 +245,11 @@ public final class PenAdapter {
             if(token!=generation)return false;
             int action=e.getActionMasked();
             if(action==MotionEvent.ACTION_DOWN){
-                if(preview!=null)preview.finish();
+                if(preview!=null){cancels.incrementAndGet();preview.finish();}
                 preview=null;
-                if(e.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS ||
-                   !rect.contains((int)e.getX(),(int)e.getY()))return false;
+                if(e.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS)return false;
+                if(!rect.contains((int)e.getX(),(int)e.getY())){missed.incrementAndGet();return false;}
+                downs.incrementAndGet();
                 preview=new Preview(e.getPointerId(0),width);
                 web.requestUnbufferedDispatch(e);
             }
@@ -183,7 +257,7 @@ public final class PenAdapter {
             if(line==null)return false;
             int i=e.findPointerIndex(line.pointer);
             if(action==MotionEvent.ACTION_CANCEL || i<0){
-                line.finish();preview=null;return true;
+                cancels.incrementAndGet();line.finish();preview=null;return true;
             }
             for(int j=0;j<e.getHistorySize();j++)
                 add(line,e.getHistoricalX(i,j),e.getHistoricalY(i,j),e.getHistoricalPressure(i,j));
@@ -194,8 +268,8 @@ public final class PenAdapter {
             if(action==MotionEvent.ACTION_UP ||
                (action==MotionEvent.ACTION_POINTER_UP && e.getActionIndex()==i)){
                 preview=null;
-                // Give the raw callback first opportunity to commit the final path.
-                web.postDelayed(()->{
+                ups.incrementAndGet();
+                Runnable send=()->{
                     if(token!=generation || line.samples.length()==0){line.finish();return;}
                     web.evaluateJavascript("onBooxStroke("+session+","+line.samples+
                             ",'android',"+begins.get()+")",result->{
@@ -205,11 +279,13 @@ public final class PenAdapter {
                         });
                     });
                     web.postDelayed(line::finish,1200);
-                },32);
+                };
+                if(begins.get()>0)web.postDelayed(send,32);else send.run();
             }
             return true;
         }
-        Input(int token,Rect rect,double scale) {
+        Input(int token,Rect rect,double scale,double sensitivity,double floor) {
+            this.sensitivity=sensitivity;this.floor=floor;
             this.token=token; this.rect=rect; this.scale=scale;
         }
         void append(TouchPoint p) {
@@ -225,7 +301,7 @@ public final class PenAdapter {
         }
         @Override public synchronized void onBeginRawDrawing(boolean b, TouchPoint p) {
             if(token!=generation)return;
-            begins.incrementAndGet();
+            begins.incrementAndGet();rawStarts.incrementAndGet();
             rawDown=SystemClock.uptimeMillis();
             rawActive=true;
             points=new JSONArray(); append(p);
