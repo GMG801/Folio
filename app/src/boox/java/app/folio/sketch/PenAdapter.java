@@ -47,8 +47,9 @@ public final class PenAdapter {
                 helper.setLimitRect(rect,new ArrayList<Rect>());
                 helper.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
                 helper.setStrokeWidth((float)Math.max(1,Math.min(128,width*scale)));
-                helper.setRawDrawingRenderEnabled(true);
                 helper.openRawDrawing();
+                helper.setRawInputReaderEnable(true);
+                helper.setRawDrawingRenderEnabled(true);
                 helper.setRawDrawingEnabled(true);
                 web.evaluateJavascript("booxReady("+session+")",null);
             } catch (RuntimeException | LinkageError ex) { fail(); }
@@ -118,13 +119,20 @@ public final class PenAdapter {
             points=new JSONArray(); append(p);
         }
         @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p) { append(p); }
-        @Override public void onRawDrawingTouchPointListReceived(TouchPointList list) {
-            // The accumulated list duplicates the move callbacks already collected.
+        @Override public synchronized void onRawDrawingTouchPointListReceived(TouchPointList list) {
+            // Some firmware delivers the full batch with few or no move callbacks.
+            if (generation!=token || list==null || list.getPoints()==null) return;
+            JSONArray live=points;
+            points=new JSONArray();
+            for (TouchPoint sample:list.getPoints()) append(sample);
+            if (live!=null && live.length()>points.length()) points=live;
         }
         @Override public synchronized void onEndRawDrawing(boolean b, TouchPoint p) {
             if (points==null) return;
             append(p);
-            if(points.length()>0) {
+            if(points.length()==0) {
+                web.post(() -> { if(token==generation) fail(); });
+            } else {
                 String payload=points.toString();
                 web.post(() -> commit(token,payload));
             }
