@@ -37,8 +37,9 @@ public final class PenAdapter {
         downs.set(0); ups.set(0); cancels.set(0); rawStarts.set(0); missed.set(0);
     }
     @JavascriptInterface public String stats() {
-        return mode+" Â· Stylus down "+downs.get()+" / up "+ups.get()+" / canceled "+cancels.get()
-            +" / outside "+missed.get()+" Â· Onyx starts "+rawStarts.get();
+        return mode+" / Base width "+(Math.round(previewWidth*10)/10f)+" px / Stylus down "+downs.get()
+            +" / up "+ups.get()+" / canceled "+cancels.get()+" / outside "+missed.get()
+            +" / Onyx starts "+rawStarts.get();
     }
     private volatile int session;
     private volatile float previewWidth;
