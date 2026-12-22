@@ -959,11 +959,11 @@ $('#dims').hidden=true;
 frame=0;S=cameraScale();syncBooxWidth();
 if(V.srcObject)g.clearRect(0,0,W,H);else{g.fillStyle=eink?'white':'#f8f8f4';g.fillRect(0,0,W,H)}
 let [name,o,u,v]=P(),edge=Math.abs(dot(cross(u,v),N))<.04;
-$('#labelToggle').classList.toggle('on',planeLabels);$('#labelToggle').setAttribute('aria-pressed',String(planeLabels));ruler();$('#note').hidden=!!draft;$('#scale').hidden=!!draft||tool==='Spline';
+$('#labelToggle').classList.toggle('on',planeLabels);$('#labelToggle').setAttribute('aria-pressed',String(planeLabels));ruler();$('#note').hidden=!!draft||tool==='Pen'&&rapidOn&&nativeMode;$('#scale').hidden=!!draft||tool==='Spline';
 $('#splineActions').hidden=tool!=='Spline';$('#finishSpline').disabled=anchors.length<2;
 if(tool==='Spline'&&!active)tmp=clean?[]:splineStrokes(anchors);
 $('#plane').textContent=name+' ▾';$('#mirror').classList.toggle('on',sym);
-$('#note').textContent=tool==='Plane'?(edge?'Tap Normal to start a plane':'Drag a line on the grid · Set angle next'):tool==='Orbit'?'Drag to orbit · Two fingers to pan and zoom':tool==='Select'?selected.size+' selected / Drag to add, tap to toggle':tool==='Move'||tool==='Liquify'?(depth?'Drag vertically for depth':'Drag in view · Edit for depth'):edge?'Plane is edge-on · Tap Normal':tool+'  /  '+brushSize+'  ·  '+D.s.length+' strokes';
+$('#note').textContent=tool==='Plane'?(edge?'Tap Normal to start a plane':'Drag a line on the grid · Set angle next'):tool==='Orbit'?'Drag to orbit · Two fingers to pan and zoom':tool==='Select'?selected.size+' selected / Drag to add, tap to toggle':tool==='Move'||tool==='Liquify'?(depth?'Drag vertically for depth':'Drag along plane · Edit for depth'):edge?'Plane is edge-on · Tap Normal':tool+'  /  '+brushSize+'  ·  '+D.s.length+' strokes';
 for(let im of D.images){if(!clean&&positioning?.image===im)im={...im,o:positioning.at};let img=cache.get(im.src);if(!img){img=new Image;img.onload=draw;img.src=im.src;cache.set(im.src,img)}if(img.naturalWidth){let [x,y]=project(im.o),[a,b]=project(add(im.o,im.u)),[d,e]=project(add(im.o,im.v));g.save();g.transform(a-x,b-y,d-x,e-y,x,y);g.globalAlpha=im.alpha;g.drawImage(img,-.5,-.5,1,1);g.restore()}}
 if(!clean&&!edge&&(grid||sym)){g.save();for(let [a,b] of [[u,v],[v,u]])for(let i=-10;i<=10;i++){let m=sym&&a===u&&!i;if(!grid&&!m)continue;let q=add(o,mul(a,i*22));g.strokeStyle=m?'#222':i?'#dededa':'#aaa';g.lineWidth=m?2:1;g.setLineDash(i?[2,6]:[6,5]);line(add(q,mul(b,-220)),add(q,mul(b,220)))}g.restore()}
 if(!clean&&planeLabels&&!draft)labelPlanes();
@@ -1347,6 +1347,7 @@ if(!active&&e.pointerType==='touch'&&(stylus||draft)){
  let [dx,dy]=sub(x,old);view(add(R,mul(N,dx*.009)),sub(U,mul(N,dy*.009)));return
 }
 if(!active)return;if(active.fast){active.last=x;fastPoint(point(x),force(e));return}let [dx,dy]=sub(x,active.last),d=depth?mul(N,-dy/S):delta(dx,dy);active.last=x;
+if(tool==='Move'&&!depth)d=moveOnGuide(d,unit(cross(P()[2],P()[3])),N);
 if(tool==='Orbit')view(add(R,mul(N,dx*.009)),sub(U,mul(N,dy*.009)));
 else if(tool==='Erase'){let s=hit(x);D.s=D.s.filter(t=>t!==s);selected.delete(s)}
 else if(tool==='Move'||tool==='Liquify'){for(let s of D.s)if(selected.has(s)||!selected.size)s.p=s.p.map(p=>add(p,mul(d,tool==='Move'?1:Math.max(0,1-hypot(...sub(project(p),old))/radius)**2)))}
@@ -1449,6 +1450,46 @@ function createGuide(between){
  checkpoint();D.i=D.planes.push([(between?'Midplane ':'Offset ')+(D.planes.length+1),...basis])-1;
  grid=true;choose('Pen');face();save()
 }
+function planeProject(p,o,n){return sub(p,mul(n,dot(sub(p,o),n)))}
+function planeCopyMap(source){
+ const [,o,u,v]=P(),n=unit(cross(u,v));
+ const first=source[0].p[0];
+ let total=0,sum=[0,0,0];
+ for(const s of source)for(const p of s.p){sum=add(sum,p);total++}
+ const mid=mul(sum,1/total),base=planeProject(mid,o,n);
+ // Rotate a flat sketch onto the destination without foreshortening it.
+ let longest=O,normal=O;
+ for(const s of source)for(const p of s.p){
+  const d=sub(p,first);
+  if(dot(d,d)>dot(longest,longest))longest=d
+ }
+ for(const s of source)for(const p of s.p){
+  const t=cross(longest,sub(p,first));
+  if(dot(t,t)>dot(normal,normal))normal=t
+ }
+ if(hypot(...normal)<1e-8){
+  // A single line has no unique normal. Use its nearest compatible guide.
+  const guide=[P(),...D.planes].find(([,a,b,c])=>{
+   const m=unit(cross(b,c));
+   return Math.abs(dot(m,sub(first,a)))<1e-6&&Math.abs(dot(m,longest))<1e-6
+  });
+  normal=guide?cross(guide[2],guide[3]):sub(n,mul(unit(longest),dot(n,unit(longest))))
+  if(hypot(...normal)<1e-8)normal=u
+ }
+ normal=unit(normal);
+ if(dot(normal,n)<0)normal=mul(normal,-1);
+ const flat=source.every(s=>s.p.every(p=>Math.abs(dot(normal,sub(p,first)))<1e-5));
+ const axis=cross(normal,n),den=1+dot(normal,n);
+ return p=>{
+  if(!flat)return planeProject(p,o,n);
+  const d=sub(p,mid),turn=cross(axis,d);
+  return planeProject(add(base,add(d,add(turn,mul(cross(axis,turn),1/den)))),o,n)
+ }
+}
+function moveOnGuide(d,n,eye){
+ const cos=dot(n,eye);
+ return Math.abs(cos)<.04?planeProject(d,O,n):sub(d,mul(eye,dot(n,d)/cos))
+}
 function changeSelection(k){
  const source=D.s.filter(s=>selected.has(s));
  if(!source.length)return alert('Lasso strokes first or choose All.');
@@ -1456,14 +1497,14 @@ function changeSelection(k){
  if(k==='delete'){
   D.s=D.s.filter(s=>!selected.has(s));selected.clear()
  }else if(k==='copy'){
-  const groups=new Map(),shift=mul(unit(P()[2]),18/S);
+  const groups=new Map(),place=planeCopyMap(source);
   const copies=source.map(s=>{
-   const t={...s,p:s.p.map(p=>add(p,shift))};
+   const t={...s,p:s.p.map(place)};
    if(s.q)t.q=s.q.slice();
    if(s.group){if(!groups.has(s.group))groups.set(s.group,uid());t.group=groups.get(s.group)}
    return t
   });
-  D.s=D.s.concat(copies);selected=new Set(copies);choose('Move')
+  D.s=D.s.concat(copies);selected=new Set(copies);depth=false;choose('Move')
  }else{
   const [,o,u,v]=P(),axis=unit(k==='x'?u:k==='y'?v:cross(u,v));
   let lo=Infinity,hi=-Infinity;
@@ -1686,11 +1727,21 @@ function setFirmware(on){
  if(on&&booxWanted)leaveBoox();
  fwOn=on;localStorage.setItem('folioFirmware',on?'on':'off');fwSync()
 }
+// WebView and the native pen view share a physical-pixel coordinate system.
+function inkHoles(d){
+ const holes=[];
+ for(const el of document.querySelectorAll('main nav, #quick, #penStrip, #axis, #labelToggle, #scale, main aside, #arrayBar, #tilt, #splineActions')){
+  const r=el.getBoundingClientRect();
+  if(r.width>0&&r.height>0)holes.push([Math.floor(r.left*d),Math.floor(r.top*d),Math.ceil(r.right*d),Math.ceil(r.bottom*d)])
+ }
+ return JSON.stringify(holes)
+}
 function fwBounds(){
  if(positioning)return [0,0,0,0];
- if((!fwOn&&!rapidOn)||booxWanted||!current||document.hidden||!$('#home').hidden||(!$('aside').hidden&&!penOpen())||
+ if((!fwOn&&!rapidOn)||booxWanted||!current||document.hidden||!$('#home').hidden||document.querySelector('dialog[open]')||!$('#editorBox').hidden||(!$('aside').hidden&&!penOpen()&&!(rapidOn&&nativeMode&&!useWindowInk))||
      tool!=='Pen'||pattern!=='Solid'||draft||arrangement||recording||V.srcObject)return [0,0,0,0];
  const box=q=>$(q).getBoundingClientRect(),r=c.getBoundingClientRect(),d=window.devicePixelRatio||1;
+ if(rapidOn&&nativeMode&&!useWindowInk)return [Math.ceil(r.left*d),Math.ceil(r.top*d),Math.floor(r.right*d),Math.floor(r.bottom*d)];
  const left=Math.ceil(Math.max(r.left,box('nav').right+4)*d),
  top=Math.ceil(Math.max(r.top,box('#penStrip').bottom+3,box('#quick').bottom+3)*d),
  right=Math.floor(Math.min(r.right,penOpen()?box('aside').left-5:r.right,box('#axis').left-3,box('#labelToggle').left-3)*d),
@@ -1704,7 +1755,7 @@ function fwSync(){
  const region=fwBounds(),b=rapidOn?[0,0,0,0]:region,key=b.join(',');
  const useRapid=!navTouches.size&&!resumeInkTimer&&rapidOn&&eink&&region[2]>0&&document.hasFocus();
  const args=useRapid?[...region,brushSize*cameraScale()*(window.devicePixelRatio||1),fwDelay]:[0,0,0,0,1,fwDelay];
- args.push(useWindowInk,nativeMode,incrementalInk,nativeDoc,D.i,pressure/100,minWidth/100);const next=useRapid?args.join(','):'';
+ args.push(useWindowInk,nativeMode,incrementalInk,nativeDoc,D.i,pressure/100,minWidth/100,useRapid&&nativeMode&&!useWindowInk?inkHoles(window.devicePixelRatio||1):'[]');const next=useRapid?args.join(','):'';
  if(next!==rapidKey&&api?.rapidBounds){rapidKey=next;api.rapidBounds(...args)}
  if(key!==fwLast){fwBridge.inkBounds(...b);fwLast=key;fwChanges++}
 }
@@ -1748,7 +1799,11 @@ if(fwBridge){
  window.addEventListener('blur',fwSync);
  window.addEventListener('focus',()=>{rapidKey='';fwSchedule()});
  new ResizeObserver(fwSchedule).observe(c);
- new MutationObserver(fwSchedule).observe(document.body,{subtree:true,attributes:true,attributeFilter:['hidden']});
+ if(window.ResizeObserver){
+  const inkResize=new ResizeObserver(fwSchedule);
+  for(const el of document.querySelectorAll('main, main nav, #quick, #penStrip, #axis, #labelToggle, #scale, main aside'))inkResize.observe(el)
+ }
+ new MutationObserver(fwSchedule).observe(document.body,{subtree:true,attributes:true,attributeFilter:['hidden','open']});
 }
 startMenu();showShelf();shelfReady=bootShelf();
 window.onresize=resize;resize();choose('Pen');
