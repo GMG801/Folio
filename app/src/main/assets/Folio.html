@@ -148,13 +148,14 @@ function fastPoint(p,q){
  for(let i=0;i<tmp.length;i++){
   let s=tmp[i],b=i?sub(p,mul(P()[2],2*dot(sub(p,P()[1]),P()[2]))):p;
   s.p.push(b);
-  if(pattern==='Solid')liveSegment(s,s.p[j-1]||b,b,j)
+  if(!active.deferInk&&pattern==='Solid')liveSegment(s,s.p[j-1]||b,b,j)
  }
- if(!liveFrame&&!(active.pen&&fastStylus&&pattern==='Solid'))liveFrame=requestAnimationFrame(penTick)
+ if(!active.deferInk&&!liveFrame&&!(active.pen&&fastStylus&&pattern==='Solid'))liveFrame=requestAnimationFrame(penTick)
 }
 function beginFast(e,x){
  let pts=[],q=[];
- active={start:x,last:x,pen:e.pointerType==='pen',fast:true,length:0,pts,q};
+ active={start:x,last:x,pen:e.pointerType==='pen',fast:true,length:0,pts,q,
+  deferInk:fwQuiet&&fwPen===e.pointerId&&fwInside(e)&&pattern==='Solid'&&e.pointerType==='pen'};
  tmp=[stroke(pts,q)];if(sym)tmp.push(stroke([],q));
  fastPoint(point(x),force(e))
 }
@@ -162,6 +163,9 @@ function endFast(){
  if(active.pts.length===1)for(let s of tmp)s.p.push(s.p[0]);
  if(active.q.length===1)active.q.push(active.q[0]);
  historyBack.push({append:tmp.length});if(historyBack.length>25)historyBack.shift();forward=[];
+ if(active.deferInk){
+  D.s.push(...tmp);tmp=[];active=null;fwCommits++;queueSave();return
+ }
  if(fastStylus&&active.pen&&pattern==='Solid'){
   g.drawImage(live,0,0,W,H);
   if(active.pts.length===2&&active.pts[0]===active.pts[1])for(let s of tmp)liveSegment(s,s.p[0],s.p[0],0,g)
@@ -1189,10 +1193,16 @@ else{let img=await createImageBitmap(f),a=document.createElement('canvas'),r=Mat
 const fwBridge=window.FolioFiles?.inkBounds ? window.FolioFiles : null;
 let fwOn=localStorage.getItem('folioFirmware')!=='off',fwDelay=Math.min(3000,Math.max(100,Number(localStorage.getItem('folioIdle'))||750));
 let fwLast='',fwTimer=0,fwPen=null,fwQueued=false,fwDirty=false;
+let fwQuiet=localStorage.getItem('folioQuiet')!=='off',fwRetry=localStorage.getItem('folioRetry')==='on';
+let fwHits=0,fwCommits=0,fwChanges=0,fwRetries=0;
 function fwSettings(){
  if(!fwBridge)return '';
  return '<label>BOOX canvas only<input type="checkbox" '+(fwOn?'checked':'')+' onchange="setFirmware(this.checked)"></label>'+
  '<p>For MMKV handwriting, use app.folio.sketch.DrawingSurface. Solid Pen only. Start BOOX pen uses a different mode.</p>'+
+ '<label>Delay Folio ink until idle<input type="checkbox" '+(fwQuiet?'checked':'')+' onchange="fwQuiet=this.checked;localStorage.folioQuiet=fwQuiet?1:&quot;off&quot;"></label>'+
+ '<p>If the BOOX preview fails, ink appears after the delay. Turn this off for live Android ink.</p>'+
+ '<label>Rearm canvas after each lift<input type="checkbox" '+(fwRetry?'checked':'')+' onchange="fwRetry=this.checked;localStorage.folioRetry=fwRetry?&quot;on&quot;:0"></label>'+
+ '<p>This session: '+fwHits+' canvas pen downs / '+fwCommits+' deferred strokes / '+fwChanges+' target changes / '+fwRetries+' rearm requests. These count Folio events only.</p>'+
  '<label>Redraw after lift <output id="idleMs">'+fwDelay+' ms</output></label><input aria-label="Redraw delay" type="range" min="100" max="3000" step="50" value="'+fwDelay+'" oninput="setIdle(this.value)">';
 }
 function setIdle(value){
@@ -1216,7 +1226,7 @@ function fwBounds(){
 function fwSync(){
  if(!fwBridge)return;
  const b=fwBounds(),key=b.join(',');
- if(key!==fwLast){fwBridge.inkBounds(...b);fwLast=key}
+ if(key!==fwLast){fwBridge.inkBounds(...b);fwLast=key;fwChanges++}
 }
 function fwSchedule(){
  if(!fwBridge||fwQueued)return;
@@ -1228,14 +1238,23 @@ function fwFinish(){
  fwDirty=false;
  if(current&&!document.hidden&&!active){draw();fwBridge.inkFrame()}
 }
+function fwInside(e){
+ if(!fwBridge||!fwOn||booxWanted||!eink||!fwLast)return false;
+ const [l,t,r,b]=fwLast.split(',').map(Number),d=window.devicePixelRatio||1;
+ return e.clientX*d>=l&&e.clientX*d<r&&e.clientY*d>=t&&e.clientY*d<b
+}
 function fwDown(e){
  if(e.target!==c||e.pointerType!=='pen'){fwFinish();return}
  if(!fwOn||booxWanted||tool!=='Pen'||pattern!=='Solid')return;
+ if(fwInside(e))fwHits++;
  clearTimeout(fwTimer);fwPen=e.pointerId;fwDirty=true
 }
 function fwUp(e){
  if(e.pointerId!==fwPen)return;
- fwPen=null;clearTimeout(fwTimer);fwTimer=setTimeout(fwFinish,fwDelay)
+ fwPen=null;clearTimeout(fwTimer);fwTimer=setTimeout(fwFinish,fwDelay);
+ if(fwRetry&&fwInside(e)&&e.type==='pointerup'){
+  fwBridge.inkBounds(0,0,0,0);fwLast='';fwRetries++;fwSync()
+ }
 }
 if(fwBridge){
  document.addEventListener('pointerdown',fwDown,true);
