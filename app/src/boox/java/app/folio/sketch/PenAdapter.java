@@ -146,6 +146,12 @@ public final class PenAdapter {
     // Only the WebView commits geometry, so callbacks cannot duplicate strokes.
     private class Direct extends View {
         final Rect box;
+        final ArrayList<Rect> excluded=new ArrayList<>();
+        boolean accepts(float x,float y){
+            if(!box.contains((int)x,(int)y))return false;
+            for(int i=0;i<excluded.size();i++)if(excluded.get(i).contains((int)x,(int)y))return false;
+            return true;
+        }
         TouchHelper sdk;
         float width;
         int delay;
@@ -186,7 +192,7 @@ public final class PenAdapter {
                 sdk.enableFingerTouch(false);
                 sdk.onlyEnableFingerTouch(false);
                 sdk.setStrokeColor(previewColor);
-                sdk.setLimitRect(limit,new ArrayList<Rect>());
+                sdk.setLimitRect(limit,new ArrayList<Rect>(excluded));
                 sdk.openRawDrawing();
                 sdk.setStrokeStyle(this instanceof NativeCanvas && ((NativeCanvas)this).sensitivity>0 ? TouchHelper.STROKE_STYLE_FOUNTAIN : TouchHelper.STROKE_STYLE_PENCIL);
                 sdk.setStrokeWidth(width);
@@ -235,12 +241,12 @@ public final class PenAdapter {
                 void sample(TouchPoint p){
                     if(p==null||line==null)return;
                     float x=(float)p.getX(),y=(float)p.getY();
-                    if(!box.contains((int)x,(int)y))return;
+                    if(!accepts(x,y)){line.stopped=true;return;}
                     line.add(x,y,Math.max(0,Math.min(1,(float)p.getPressure()/4095f)));
                 }
                 @Override public void onPenActive(TouchPoint p){if(current())counts.activity.incrementAndGet();}
                 @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){
-                    if(!current()||!ready||androidStroke||p==null||!box.contains((int)p.getX(),(int)p.getY()))return;
+                    if(!current()||!ready||androidStroke||p==null||!accepts((float)p.getX(),(float)p.getY()))return;
                     rawDown=true;removeCallbacks(idle);counts.starts.incrementAndGet();line=new Line();sample(p);
                 }
                 @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p){if(current())sample(p);}
@@ -350,7 +356,10 @@ public final class PenAdapter {
             final ArrayList<Segment> segments=new ArrayList<>();
             int sent;
             float x,y,f=1;
+            boolean stopped;
             void add(float a,float b,float p){
+                if(stopped)return;
+                if(!accepts(a,b)){stopped=true;return;}
                 a=Math.max(box.left,Math.min(box.right-1,a));
                 b=Math.max(box.top,Math.min(box.bottom-1,b));
                 if(!Float.isFinite(a)||!Float.isFinite(b))return;
@@ -399,7 +408,7 @@ public final class PenAdapter {
                     web.invalidate();
                     return false; // Give the original gesture to WebView.
                 }
-                if(e.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS||!box.contains((int)e.getX(),(int)e.getY()))return false;
+                if(e.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS||!accepts(e.getX(),e.getY()))return false;
                 removeCallbacks(idle);
                 counts.downs.incrementAndGet();
                 if(ready)return true;
@@ -438,9 +447,18 @@ public final class PenAdapter {
         return rapidState+" / Pen active "+c.activity+" / Enable requests "+c.requests+
             " / Raw starts "+c.starts+" / Raw ends "+c.ends+" / SDK refresh "+c.refreshes+" / Android downs "+c.downs+" / Native commits "+c.commits+" / Rejected "+c.rejected;
     }
-    @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay,boolean overlay,boolean nativeInk,boolean incremental,int doc,int plane,double strength,double minimum){
+    @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay,boolean overlay,boolean nativeInk,boolean incremental,int doc,int plane,double strength,double minimum,String controls){
         web.post(()->{
             Rect box=new Rect(l,t,r,b);
+            ArrayList<Rect> holes=new ArrayList<>();
+            try{
+                org.json.JSONArray list=new org.json.JSONArray(controls);
+                for(int i=0;i<list.length();i++){
+                    org.json.JSONArray xy=list.getJSONArray(i);
+                    Rect hole=new Rect(xy.getInt(0),xy.getInt(1),xy.getInt(2),xy.getInt(3));
+                    if(hole.intersect(box))holes.add(hole);
+                }
+            }catch(org.json.JSONException e){stopRapid();return;}
             if(l>=r||t>=b||helper!=null||!web.isShown()||!web.hasWindowFocus()||
                !(web.getParent() instanceof android.widget.FrameLayout)||
                !box.intersect(0,0,web.getWidth(),web.getHeight())||!Double.isFinite(width)){
@@ -451,7 +469,7 @@ public final class PenAdapter {
             if(!overlay&&direct!=null&&direct.box.equals(box)&&nativeInk==(direct instanceof NativeCanvas)){
                 if(nativeInk){
                     NativeCanvas view=(NativeCanvas)direct;
-                    if(view.incremental!=incremental||view.doc!=doc||view.plane!=plane||view.sensitivity!=(float)strength||view.floor!=(float)minimum)stopRapid();
+                    if(!view.excluded.equals(holes)||view.incremental!=incremental||view.doc!=doc||view.plane!=plane||view.sensitivity!=(float)strength||view.floor!=(float)minimum)stopRapid();
                 }
             }
             if(!overlay&&direct!=null&&direct.box.equals(box)&&nativeInk==(direct instanceof NativeCanvas)){
@@ -466,6 +484,7 @@ public final class PenAdapter {
             if(!overlay){
                 if(nativeInk){
                     direct=new NativeCanvas(box,px,ms,doc,plane,strength,minimum);
+                    direct.excluded.addAll(holes);
                     ViewGroup parent=(ViewGroup)web.getParent();
                     ((NativeCanvas)direct).wasSplit=parent.isMotionEventSplittingEnabled();
                     parent.setMotionEventSplittingEnabled(false);
