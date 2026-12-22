@@ -41,7 +41,8 @@ public class Main extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         paper=new Paper();
         setContentView(paper);
-        paper.post(()->options(null));
+        menu=true;
+        paper.post(()->{menu=false;options(null);});
     }
     void options(Session previous){
         if(menu||isFinishing()||isDestroyed())return;
@@ -53,7 +54,7 @@ public class Main extends Activity {
         TextView info=new TextView(this);
         info.setTextSize(16);info.setTextColor(Color.BLACK);
         info.setText((previous==null?"":previous.report()+"\n\n")+
-            "Select a brush to start a fresh page. Wait for READY. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nOnly Onyx can preview ink. Pages are temporary.");
+            "Select a brush to start a fresh page. Wait for READY. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
         controls.addView(info);
         CheckBox region=new CheckBox(this);
         region.setText("Use SDK default area (skip setLimitRect)");
@@ -65,7 +66,7 @@ public class Main extends Activity {
         controls.addView(retry);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 3":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 4":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
@@ -79,21 +80,37 @@ public class Main extends Activity {
         }
         dialog.show();
     }
+    int generation;
     void start(){
-        if(menu||session!=null||isFinishing()||isDestroyed()||!paper.hasWindowFocus()||paper.getWidth()<1)return;
-        paper.bitmap=Bitmap.createBitmap(paper.getWidth(),paper.getHeight(),Bitmap.Config.ARGB_8888);
+        if(menu||session!=null||isFinishing()||isDestroyed()||worker.isShutdown())return;
+        int request=++generation;
+        // Wait for all earlier closeRawDrawing calls before creating another helper.
+        worker.execute(()->paper.post(()->{
+            if(generation==request)openPage();
+        }));
+    }
+    void openPage(){
+        if(menu||session!=null||isFinishing()||isDestroyed()||!paper.hasWindowFocus()||paper.getWidth()<1||paper.getHeight()<1)return;
+        if(paper.bitmap==null||paper.bitmap.getWidth()!=paper.getWidth()||
+                paper.bitmap.getHeight()!=paper.getHeight())
+            paper.bitmap=Bitmap.createBitmap(paper.getWidth(),paper.getHeight(),Bitmap.Config.ARGB_8888);
         paper.bitmap.eraseColor(Color.WHITE);
         Session s=new Session();session=s;paper.invalidate();
         try{
             s.probe();
+            if(!s.mappingValid){
+                s.android("Invalid mapping before open");
+                return;
+            }
             s.step="Create TouchHelper";
             s.sdk=TouchHelper.create(paper,TouchHelper.FEATURE_ALL_TOUCH_RENDER,s,false);
             worker.execute(s::open);
         }catch(RuntimeException|LinkageError e){s.fail(e);}
     }
     void stop(){
+        generation++;
         Session old=session;session=null;
-        if(old==null)return;
+        if(old==null||worker.isShutdown())return;
         old.ready=false;
         worker.execute(()->{
             if(old.sdk==null)return;
@@ -116,7 +133,8 @@ public class Main extends Activity {
         Paper(){super(Main.this);text.setTextSize(16*getResources().getDisplayMetrics().scaledDensity);}
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){
             super.onSizeChanged(w,h,ow,oh);
-            if(session!=null){stop();post(()->start());}
+            if(session!=null)stop();
+            if(!menu&&w>0&&h>0)post(()->start());
         }
         @Override protected void onDraw(Canvas c){
             c.drawColor(Color.WHITE);
@@ -124,7 +142,7 @@ public class Main extends Activity {
             if(s==null)return;
             c.drawBitmap(bitmap,0,0,null);
             text.setColor(s.color);
-            c.drawText(s.ready?"READY    /    Finger tap for results":"Preparing pen...",24,text.getTextSize()*2,text);
+            c.drawText(s.ready?(s.software?"ANDROID FALLBACK":"ONYX TEST")+"   /   Tap for results":"Preparing pen...",24,text.getTextSize()*2,text);
         }
         @Override public boolean onTouchEvent(MotionEvent event){
             Session s=session;
@@ -140,6 +158,11 @@ public class Main extends Activity {
             if(action==MotionEvent.ACTION_UP)s.up++;
             if(action==MotionEvent.ACTION_MOVE)s.motion++;
             s.androidPeak=Math.max(s.androidPeak,event.getPressure());
+            if(s.software){
+                s.paintAndroid(event);
+                invalidate();
+                return true;
+            }
             try{s.sdk.onTouchEvent(event);}catch(RuntimeException|LinkageError e){s.fail(e);}
             return true;
         }
@@ -153,6 +176,39 @@ public class Main extends Activity {
         final Rect area=new Rect(0,0,paper.getWidth(),paper.getHeight());
         TouchHelper sdk;
         volatile boolean ready;
+        boolean software,mappingValid,drawing;
+        int androidStrokes;
+        final Paint brushPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Canvas target;
+        float lastX,lastY;
+        void android(String why){
+            software=true;
+            status="Android fallback / "+why;
+            mapping="Skipped";
+            target=new Canvas(paper.bitmap);
+            brushPaint.setStrokeWidth(width);
+            brushPaint.setStrokeCap(Paint.Cap.ROUND);
+            ready=true;
+            paper.invalidate();
+        }
+        void segment(float x,float y){
+            target.drawLine(lastX,lastY,x,y,brushPaint);
+            lastX=x;lastY=y;
+        }
+        void paintAndroid(MotionEvent e){
+            int a=e.getActionMasked();
+            if(a==MotionEvent.ACTION_CANCEL){drawing=false;return;}
+            if(a==MotionEvent.ACTION_DOWN){
+                drawing=true;
+                brushPaint.setColor(e.getToolType(0)==MotionEvent.TOOL_TYPE_ERASER?Color.WHITE:color);
+                lastX=e.getX();lastY=e.getY();
+                target.drawPoint(lastX,lastY,brushPaint);
+            }else if(drawing&&(a==MotionEvent.ACTION_MOVE||a==MotionEvent.ACTION_UP)){
+                for(int i=0;i<e.getHistorySize();i++)segment(e.getHistoricalX(i),e.getHistoricalY(i));
+                segment(e.getX(),e.getY());
+                if(a==MotionEvent.ACTION_UP){drawing=false;androidStrokes++;}
+            }
+        }
         volatile String status="Opening";
         int active,starts,ends,moves,lists,points,eraseStarts,eraseEnds,eraseMoves,eraseLists,refresh,painted;
         int down,up,motion;
@@ -208,6 +264,7 @@ public class Main extends Activity {
             pointApi=inspect(false);
         }
         String mappingReport(){
+            mappingValid=false;
             RectF raw=null;
             String result;
             try{
@@ -221,6 +278,8 @@ public class Main extends Activity {
                 if(raw==null)return result+" / matrix present";
                 RectF back=new RectF();
                 transform.mapRect(back,raw);
+                mappingValid=raw.width()>0&&raw.height()>0&&back.width()>0&&back.height()>0&&
+                    Float.isFinite(back.width())&&Float.isFinite(back.height());
                 return result+" / back "+Math.round(back.width())+" x "+Math.round(back.height());
             }catch(RuntimeException|LinkageError e){return result+" / "+issue(e);}
         }
@@ -301,7 +360,7 @@ public class Main extends Activity {
                 catch(RuntimeException|LinkageError e){paper.invalidate();}});
         }
         synchronized String report(){
-            return "Lab 3   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 4   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
                 "\nView matrix: "+matrixApi+"\nView map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
@@ -314,7 +373,7 @@ public class Main extends Activity {
                 "\nStarts "+starts+"   moves "+moves+"   ends "+ends+
                 "\nLists "+lists+"   points "+points+"   refresh "+refresh+
                 "\nEraser starts / moves / lists / ends  "+eraseStarts+" / "+eraseMoves+" / "+eraseLists+" / "+eraseEnds+
-                "\nBitmap strokes "+painted+
+                "\nOnyx bitmap strokes "+painted+" / Android ink "+androidStrokes+
                 "\nAndroid down / moves / up  "+down+" / "+motion+" / "+up+
                 "\nAndroid peak pressure "+String.format(Locale.US,"%.3f",androidPeak);
         }
