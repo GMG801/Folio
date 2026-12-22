@@ -1,169 +1,212 @@
 package app.folio.sketch;
 
-import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
-import android.os.Bundle;
-import android.util.Base64;
-import android.webkit.*;
-import android.view.MotionEvent;
-import android.widget.Toast;
-import java.io.OutputStream;
-import static android.Manifest.permission.CAMERA;
+import android.app.*;
+import android.graphics.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import com.onyx.android.sdk.api.device.epd.EpdController;
+import com.onyx.android.sdk.api.device.epd.UpdateMode;
+import com.onyx.android.sdk.data.note.TouchPoint;
+import com.onyx.android.sdk.pen.RawInputCallback;
+import com.onyx.android.sdk.pen.TouchHelper;
+import com.onyx.android.sdk.pen.data.TouchPointList;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 
-public class Main extends Activity implements Runnable {
-    WebView browser;
-    DrawingSurface surface;
-    @JavascriptInterface public void inkBounds(int left,int top,int right,int bottom){
-        runOnUiThread(()->{
-            if(isDestroyed())return;
-            int w=Math.min(browser.getWidth(),right)-left;
-            int h=Math.min(browser.getHeight(),bottom)-top;
-            if(left<0 || top<0 || w<1 || h<1){
-                surface.setVisibility(android.view.View.GONE);
-                return;
-            }
-            android.widget.FrameLayout.LayoutParams lp=new android.widget.FrameLayout.LayoutParams(w,h);
-            lp.leftMargin=left;lp.topMargin=top;
-            lp.gravity=android.view.Gravity.TOP|android.view.Gravity.LEFT;
-            surface.setLayoutParams(lp);
-            surface.setVisibility(android.view.View.VISIBLE);
-        });
+public class Main extends Activity {
+    final ExecutorService worker=Executors.newSingleThreadExecutor();
+    Paper paper;
+    Session session;
+    final int[] colors={Color.BLACK,0xffb42020,0xff1548a0};
+    final int[] widths={6,16,32};
+    int brush;
+    boolean menu;
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        paper=new Paper();
+        setContentView(paper);
+        paper.post(()->options(null));
     }
-    @JavascriptInterface public void inkFrame(){
-        runOnUiThread(()->{
-            if(!isDestroyed() && browser.isAttachedToWindow()){
-                browser.postInvalidateOnAnimation(surface.getLeft(),surface.getTop(),surface.getRight(),surface.getBottom());
-            }
-        });
-    }
-    PenAdapter pen;
-    ValueCallback<Uri[]> callback;
-    PermissionRequest camera;
-    byte[] pending;
-    String filename;
-    private volatile boolean fastPen;
-    @JavascriptInterface public void setFastPen(boolean enable) {
-        fastPen = enable;
-    }
-    @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (fastPen && event.getActionMasked() == MotionEvent.ACTION_DOWN
-                && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS && browser != null) {
-            browser.requestUnbufferedDispatch(event);
+    void options(Session previous){
+        if(menu||isFinishing()||isDestroyed())return;
+        menu=true;
+        stop();
+        LinearLayout controls=new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setPadding(36,16,36,16);
+        TextView info=new TextView(this);
+        info.setTextSize(16);info.setTextColor(Color.BLACK);
+        info.setText((previous==null?"":previous.report()+"\n\n")+
+            "Select a brush to start a fresh page. Wait for READY. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nOnly Onyx can preview ink. Pages are temporary.");
+        controls.addView(info);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab":"Ink results")
+            .setView(controls).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
+        String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
+        for(int i=0;i<labels.length;i++){
+            int index=i;
+            Button button=new Button(this);button.setText(labels[i]);
+            button.setOnClickListener(v->{
+                brush=index;dialog.dismiss();menu=false;
+                paper.post(()->start());
+            });
+            controls.addView(button);
         }
-        return super.dispatchTouchEvent(event);
+        dialog.show();
     }
-
-    @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
-        browser = new WebView(this);
-        WebSettings settings = browser.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setBlockNetworkLoads(true);
-        browser.setWebChromeClient(new Chrome(this));
-        browser.addJavascriptInterface(this, "FolioFiles");
-        pen = new PenAdapter(browser);
-        android.widget.FrameLayout host=new android.widget.FrameLayout(this);
-        host.addView(browser,-1,-1);
-        surface=new DrawingSurface(browser);
-        surface.setVisibility(android.view.View.GONE);
-        host.addView(surface,1,1);
-        setContentView(host);
-        browser.loadUrl("file:///android_asset/Folio.html");
-    }
-    @Override public void onPause() {
-        if (pen != null) pen.close();
-        browser.onPause();
-        super.onPause();
-    }
-    @Override public void onDestroy() {
-        if (pen != null) pen.close();
-        super.onDestroy();
-    }
-    @Override public void onBackPressed() {
-        if (pen != null && pen.inUse()) {
-            pen.close();
-            browser.evaluateJavascript("leaveBoox()",null);
-        } else super.onBackPressed();
-    }
-    @Override public void onResume() {
-        super.onResume();
-        browser.onResume();
-    }
-    @JavascriptInterface public void exportFile(String name, String data) {
-        pending = Base64.decode(data, Base64.DEFAULT);
-        filename = name;
-        runOnUiThread(this);
-    }
-    @Override public void run() {
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("application/octet-stream")
-            .putExtra(Intent.EXTRA_TITLE, filename);
-        startActivityForResult(intent, 2);
-    }
-    @Override public void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request,result,data);
-        if (request == 1 && callback != null) {
-            callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));
-            callback = null;
-        } else if (request == 2) {
-            byte[] buffer = pending;
-            pending = null;
-            if (result != RESULT_OK || data == null || buffer == null) return;
-            try (OutputStream stream = getContentResolver().openOutputStream(data.getData())) {
-                stream.write(buffer);
-            } catch (Exception e) {
-                Toast.makeText(this,"Could not save file",Toast.LENGTH_LONG).show();
-            }
-        }
-    }
-    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
-        if (camera == null) return;
-        PermissionRequest p = camera;
-        camera = null;
-        if (checkSelfPermission(CAMERA) == 0) p.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
-        else p.deny();
-    }
-}
-class Chrome extends WebChromeClient {
-    Main owner;
-    Chrome(Main activity) { owner = activity; }
-    @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams options) {
-        owner.callback = cb;
-        owner.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1);
-        return true;
-    }
-    @Override public void onPermissionRequest(PermissionRequest request) {
-        if (owner.checkSelfPermission(CAMERA) == 0) {
-            request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
-        } else {
-            owner.camera = request;
-            owner.requestPermissions(new String[]{CAMERA},3);
-        }
-    }
-}
-
-// Firmware target. Keep WebView as the single owner of stroke and gesture state.
-final class DrawingSurface extends android.view.View {
-    private final WebView web;
-    DrawingSurface(WebView web){
-        super(web.getContext());
-        this.web=web;
-        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-    }
-    @Override public boolean onTouchEvent(MotionEvent event){
-        if(event.getActionMasked()==MotionEvent.ACTION_DOWN &&
-           event.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS)return false;
-        MotionEvent copy=MotionEvent.obtain(event);
+    void start(){
+        if(menu||session!=null||isFinishing()||isDestroyed()||!paper.hasWindowFocus()||paper.getWidth()<1)return;
+        paper.bitmap=Bitmap.createBitmap(paper.getWidth(),paper.getHeight(),Bitmap.Config.ARGB_8888);
+        paper.bitmap.eraseColor(Color.WHITE);
+        Session s=new Session();session=s;paper.invalidate();
         try{
-            copy.offsetLocation(getLeft()-web.getLeft(),getTop()-web.getTop());
-            web.dispatchTouchEvent(copy);
+            s.sdk=TouchHelper.create(paper,TouchHelper.FEATURE_ALL_TOUCH_RENDER,s,false);
+            worker.execute(s::open);
+        }catch(RuntimeException|LinkageError e){s.fail(e);}
+    }
+    void stop(){
+        Session old=session;session=null;
+        if(old==null)return;
+        old.ready=false;
+        worker.execute(()->{
+            if(old.sdk==null)return;
+            try{old.sdk.setRawDrawingEnabled(false);}catch(RuntimeException|LinkageError ignored){}
+            try{old.sdk.closeRawDrawing();}catch(RuntimeException|LinkageError ignored){}
+        });
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(paper==null||menu)return;
+        if(focused)paper.post(()->start());else stop();
+    }
+    @Override public void onPause(){stop();super.onPause();}
+    @Override public void onDestroy(){stop();worker.shutdown();super.onDestroy();}
+    @Override public void onBackPressed(){if(session!=null)options(session);else super.onBackPressed();}
+
+    final class Paper extends View {
+        Bitmap bitmap;
+        final Paint text=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paper(){super(Main.this);text.setTextSize(16*getResources().getDisplayMetrics().scaledDensity);}
+        @Override protected void onSizeChanged(int w,int h,int ow,int oh){
+            super.onSizeChanged(w,h,ow,oh);
+            if(session!=null){stop();post(()->start());}
+        }
+        @Override protected void onDraw(Canvas c){
+            c.drawColor(Color.WHITE);
+            Session s=session;
+            if(s==null)return;
+            c.drawBitmap(bitmap,0,0,null);
+            text.setColor(s.color);
+            c.drawText(s.ready?"READY    /    Finger tap for results":"Preparing pen...",24,text.getTextSize()*2,text);
+        }
+        @Override public boolean onTouchEvent(MotionEvent event){
+            Session s=session;
+            if(s==null)return true;
+            int action=event.getActionMasked(),type=event.getToolType(0);
+            if(type==MotionEvent.TOOL_TYPE_FINGER){
+                if(action==MotionEvent.ACTION_UP&&event.getEventTime()-event.getDownTime()<450)
+                    post(()->{if(session==s)options(s);});
+                return true;
+            }
+            if(!s.ready)return true;
+            if(action==MotionEvent.ACTION_DOWN)s.down++;
+            if(action==MotionEvent.ACTION_UP)s.up++;
+            if(action==MotionEvent.ACTION_MOVE)s.motion++;
+            s.androidPeak=Math.max(s.androidPeak,event.getPressure());
+            try{s.sdk.onTouchEvent(event);}catch(RuntimeException|LinkageError e){s.fail(e);}
             return true;
-        }finally{copy.recycle();}
+        }
+    }
+    static final class Sample {
+        final float x,y,p;
+        Sample(TouchPoint point){x=(float)point.getX();y=(float)point.getY();p=(float)point.getPressure();}
+    }
+    final class Session extends RawInputCallback {
+        final int color=colors[brush],width=widths[brush];
+        final Rect area=new Rect(0,0,paper.getWidth(),paper.getHeight());
+        TouchHelper sdk;
+        volatile boolean ready;
+        volatile String status="Opening";
+        int active,starts,ends,moves,lists,points,eraseStarts,eraseEnds,eraseMoves,eraseLists,refresh,painted;
+        int down,up,motion;
+        float androidPeak,peak;
+        Sample last;
+        final ArrayList<Sample> stream=new ArrayList<>(),batch=new ArrayList<>();
+        void open(){
+            try{
+                sdk.setStrokeWidth(width);
+                sdk.enableFingerTouch(false);
+                sdk.onlyEnableFingerTouch(false);
+                sdk.setStrokeColor(color);
+                sdk.setLimitRect(area,new ArrayList<Rect>());
+                sdk.openRawDrawing();
+                sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
+                sdk.setStrokeWidth(width);
+                sdk.setStrokeColor(color);
+                sdk.setRawDrawingRenderEnabled(false);
+                sdk.setRawDrawingEnabled(true);
+                status="Created / input / render   "+sdk.isRawDrawingCreated()+" / "+sdk.isRawDrawingInputEnabled()+" / "+sdk.isRawDrawingRenderEnabled();
+                paper.post(()->{if(session==this){ready=true;paper.invalidate();}});
+            }catch(RuntimeException|LinkageError e){fail(e);}
+        }
+        void fail(Throwable e){
+            status=e.getClass().getSimpleName()+" "+e.getMessage();
+            paper.post(()->{if(session==this)options(this);});
+        }
+        void add(ArrayList<Sample> dest,TouchPoint p){
+            if(p==null)return;
+            Sample q=new Sample(p);
+            if(!Float.isFinite(q.x)||!Float.isFinite(q.y))return;
+            dest.add(q);peak=Math.max(peak,q.p);
+        }
+        void begin(TouchPoint p){stream.clear();batch.clear();add(stream,p);}
+        void receive(TouchPointList l){
+            if(l==null||l.getPoints()==null)return;
+            for(TouchPoint p:l.getPoints()){add(batch,p);points++;}
+        }
+        void finishLine(TouchPoint p,boolean erase){
+            add(stream,p);
+            ArrayList<Sample> path=new ArrayList<>(batch.size()>=2&&batch.size()>=stream.size()-2?batch:stream);
+            stream.clear();batch.clear();
+            if(path.isEmpty())return;
+            paper.post(()->{
+                if(session!=this)return;
+                Canvas c=new Canvas(paper.bitmap);
+                Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+                pen.setColor(erase?Color.WHITE:color);pen.setStrokeCap(Paint.Cap.ROUND);
+                pen.setStrokeWidth(erase?width*3:width);
+                Sample prev=path.get(0);c.drawPoint(prev.x,prev.y,pen);
+                for(Sample q:path){c.drawLine(prev.x,prev.y,q.x,q.y,pen);prev=q;}
+                painted++;paper.invalidate();
+            });
+        }
+        @Override public synchronized void onPenActive(TouchPoint p){active++;if(p!=null){last=new Sample(p);peak=Math.max(peak,last.p);}}
+        @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){starts++;begin(p);}
+        @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p){moves++;add(stream,p);}
+        @Override public synchronized void onRawDrawingTouchPointListReceived(TouchPointList l){lists++;receive(l);}
+        @Override public synchronized void onEndRawDrawing(boolean b,TouchPoint p){ends++;finishLine(p,false);}
+        @Override public synchronized void onBeginRawErasing(boolean b,TouchPoint p){eraseStarts++;begin(p);}
+        @Override public synchronized void onRawErasingTouchPointMoveReceived(TouchPoint p){eraseMoves++;add(stream,p);}
+        @Override public synchronized void onRawErasingTouchPointListReceived(TouchPointList l){eraseLists++;receive(l);}
+        @Override public synchronized void onEndRawErasing(boolean b,TouchPoint p){eraseEnds++;finishLine(p,true);}
+        @Override public synchronized void onPenUpRefresh(RectF region){
+            refresh++;
+            paper.post(()->{if(session==this)try{EpdController.invalidate(paper,UpdateMode.GU);}
+                catch(RuntimeException|LinkageError e){paper.invalidate();}});
+        }
+        synchronized String report(){
+            return status+"\n"+area.width()+" x "+area.height()+" px   /   "+width+" px brush"+
+                "\nOnyx active "+active+"   /   peak pressure "+peak+
+                "\nLast active XY "+(last==null?"none":Math.round(last.x)+", "+Math.round(last.y))+
+                "\nStarts "+starts+"   moves "+moves+"   ends "+ends+
+                "\nLists "+lists+"   points "+points+"   refresh "+refresh+
+                "\nEraser starts / moves / lists / ends  "+eraseStarts+" / "+eraseMoves+" / "+eraseLists+" / "+eraseEnds+
+                "\nBitmap strokes "+painted+
+                "\nAndroid down / moves / up  "+down+" / "+motion+" / "+up+
+                "\nAndroid peak pressure "+String.format(Locale.US,"%.3f",androidPeak);
+        }
     }
 }
