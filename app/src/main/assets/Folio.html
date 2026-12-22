@@ -323,11 +323,22 @@ function onBooxStroke(id,samples,source='native',begins=0){
  if(active?.pen&&active.fast&&Math.hypot(active.start[0]-start[0],active.start[1]-start[1])<14){
   active.onyxSeen=true;return true
  }
+ const ok=appendPenSamples(samples,booxOffset);
+ if(ok)rememberBoox(source,start,end);
+ return ok
+}
+function nativeStroke(doc,plane,samples){
+ if(doc!==nativeDoc||!current||plane!==D.i||tool!=='Pen'||!rapidOn||!nativeMode||active||
+    Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return false;
+ const r=c.getBoundingClientRect(),scale=window.devicePixelRatio||1;
+ return appendPenSamples(samples,[-r.left,-r.top],scale)
+}
+function appendPenSamples(samples,offset,scale=1){
  if(active||Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return true;
  let path=[],q=[];
  for(let [x,y,p] of samples){
   if(!Number.isFinite(x)||!Number.isFinite(y))continue;
-  let pos=point([x+booxOffset[0],y+booxOffset[1]]),last=path.at(-1);
+  let pos=point([x/scale+offset[0],y/scale+offset[1]]),last=path.at(-1);
   if(last&&hypot(...sub(pos,last))<1e-6)continue;
   let f=p>0&&p<=1?Math.max(minWidth/100,1+pressure/100*(1.8*p-.9)):(q.at(-1)??1);
   q.push(q.length&&f<q.at(-1)?q.at(-1)*.86+f*.14:f);path.push(pos)
@@ -339,7 +350,6 @@ function onBooxStroke(id,samples,source='native',begins=0){
  historyBack.push({append:strokes.length});if(historyBack.length>25)historyBack.shift();forward=[];
  D.s.push(...strokes);
  for(let s of strokes)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j,g));
- rememberBoox(source,start,end);
  queueSave();return true
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)leaveBoox()});
@@ -901,7 +911,9 @@ async function goHome(){if(booxWanted)leaveBoox();
  if(!await save(true)){busy=false;alert('Could not save this drawing. Use File to export JSON before leaving.');return}
  stopCam();hide();current=null;choose('Pen');$('#home').hidden=false;$('#searchDrawings').value='';busy=false;showShelf()
 }
+let nativeDoc=0;
 function enter(meta,d,v){
+ nativeDoc++;
  resetInkCounts();
  clearTimeout(saveTimer);current=meta;D=d;historyBack=[];forward=[];selected.clear();cache.clear();resetPoints();hide();
  $('#home').hidden=true;$('#editorBox').hidden=true;choose('Pen');
@@ -1196,9 +1208,10 @@ let fwOn=localStorage.getItem('folioFirmware')!=='off',fwDelay=Math.min(3000,Mat
 let fwLast='',fwTimer=0,fwPen=null,fwQueued=false,fwDirty=false;
 let fwQuiet=localStorage.getItem('folioQuiet')!=='off',fwRetry=localStorage.getItem('folioRetry')==='on';
 let fwHits=0,fwCommits=0,fwChanges=0,fwRetries=0;
-let useWindowInk=false,rapidOn=false,rapidKey='',lastInkColor='';
-function selectInkPath(overlay){
- useWindowInk=overlay;rapidKey='';panel('Ink');fwSync()
+let nativeMode=true,useWindowInk=false,rapidOn=false,rapidKey='',lastInkColor='';
+function selectInkPath(mode){
+ nativeMode=mode==="native";
+ useWindowInk=mode==="overlay";rapidKey='';panel('Ink');fwSync()
 }
 function toggleRapid(on){
  if(on&&booxWanted)leaveBoox();
@@ -1215,9 +1228,9 @@ function rapidSettings(){
  if(!window.BooxInk?.rapidBounds)return '';
  const status=window.BooxInk.rapidStats();
  return '<label>Rapid Ink (experimental)<input type=checkbox '+(rapidOn?'checked':'')+' onchange="toggleRapid(this.checked)"></label>'+
- (rapidOn?'<label>Preview<select onchange="selectInkPath(this.value===&quot;overlay&quot;)"><option value="direct" '+(!useWindowInk?'selected':'')+'>Direct pen</option><option value="overlay" '+(useWindowInk?'selected':'')+'>Window overlay</option></select></label>'+
+ (rapidOn?'<label>Preview<select onchange="selectInkPath(this.value)"><option value="native" '+(nativeMode?'selected':'')+'>Native canvas</option><option value="direct" '+(!nativeMode&&!useWindowInk?'selected':'')+'>Direct pen</option><option value="overlay" '+(useWindowInk?'selected':'')+'>Window overlay</option></select></label>'+
  (useWindowInk?'<p>Fixed black, 3 px. Folio removes the overlay when it loses focus. Android downs are unavailable in this mode.</p>'+
- (window.BooxInk.overlayAllowed()?'':'<button onclick="window.BooxInk.overlaySettings()">Allow display over other apps</button>'):'<p>Direct pen sends your color and zoom-adjusted width to the SDK. No overlay permission needed.</p>'):'')+
+ (window.BooxInk.overlayAllowed()?'':'<button onclick="window.BooxInk.overlaySettings()">Allow display over other apps</button>'):nativeMode?'<p>Native canvas captures the pen and sends each finished stroke to 3D on lift. No overlay permission needed.</p>':'<p>Direct pen sends your color and zoom-adjusted width to the SDK. No overlay permission needed.</p>'):'')+
  '<p>Turn off firmware handwriting and external overlays. Select solid Pen, then close this panel. SDK events alone cannot confirm hardware rendering.</p>'+
  '<p>Last reader state / counts since opening or reset<br>'+status+'</p><button onclick="resetInkPanel()">Reset ink counters</button>'+
  (rapidOn?'<label>SDK refresh delay <output id="idleMs">'+fwDelay+' ms</output></label><input type=range min=100 max=3000 step=50 value="'+fwDelay+'" oninput="setIdle(this.value)">':'')
@@ -1258,7 +1271,7 @@ function fwSync(){
  const region=fwBounds(),b=rapidOn?[0,0,0,0]:region,key=b.join(',');
  const useRapid=rapidOn&&eink&&region[2]>0&&document.hasFocus();
  const args=useRapid?[...region,brushSize*cameraScale()*(window.devicePixelRatio||1),fwDelay]:[0,0,0,0,1,fwDelay];
- args.push(useWindowInk);const next=useRapid?args.join(','):'';
+ args.push(useWindowInk,nativeMode,nativeDoc,D.i,pressure/100,minWidth/100);const next=useRapid?args.join(','):'';
  if(next!==rapidKey&&api?.rapidBounds){rapidKey=next;api.rapidBounds(...args)}
  if(key!==fwLast){fwBridge.inkBounds(...b);fwLast=key;fwChanges++}
 }
