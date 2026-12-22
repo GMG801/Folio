@@ -13,6 +13,30 @@ import static android.Manifest.permission.CAMERA;
 
 public class Main extends Activity implements Runnable {
     WebView browser;
+    DrawingSurface surface;
+    @JavascriptInterface public void inkBounds(int left,int top,int right,int bottom){
+        runOnUiThread(()->{
+            if(isDestroyed())return;
+            int w=Math.min(browser.getWidth(),right)-left;
+            int h=Math.min(browser.getHeight(),bottom)-top;
+            if(left<0 || top<0 || w<1 || h<1){
+                surface.setVisibility(android.view.View.GONE);
+                return;
+            }
+            android.widget.FrameLayout.LayoutParams lp=new android.widget.FrameLayout.LayoutParams(w,h);
+            lp.leftMargin=left;lp.topMargin=top;
+            lp.gravity=android.view.Gravity.TOP|android.view.Gravity.LEFT;
+            surface.setLayoutParams(lp);
+            surface.setVisibility(android.view.View.VISIBLE);
+        });
+    }
+    @JavascriptInterface public void inkFrame(){
+        runOnUiThread(()->{
+            if(!isDestroyed() && browser.isAttachedToWindow()){
+                browser.postInvalidateOnAnimation(surface.getLeft(),surface.getTop(),surface.getRight(),surface.getBottom());
+            }
+        });
+    }
     PenAdapter pen;
     ValueCallback<Uri[]> callback;
     PermissionRequest camera;
@@ -42,7 +66,12 @@ public class Main extends Activity implements Runnable {
         browser.setWebChromeClient(new Chrome(this));
         browser.addJavascriptInterface(this, "FolioFiles");
         pen = new PenAdapter(browser);
-        setContentView(browser);
+        android.widget.FrameLayout host=new android.widget.FrameLayout(this);
+        host.addView(browser,-1,-1);
+        surface=new DrawingSurface(browser);
+        surface.setVisibility(android.view.View.GONE);
+        host.addView(surface,1,1);
+        setContentView(host);
         browser.loadUrl("file:///android_asset/Folio.html");
     }
     @Override public void onPause() {
@@ -116,5 +145,25 @@ class Chrome extends WebChromeClient {
             owner.camera = request;
             owner.requestPermissions(new String[]{CAMERA},3);
         }
+    }
+}
+
+// Firmware target. Keep WebView as the single owner of stroke and gesture state.
+final class DrawingSurface extends android.view.View {
+    private final WebView web;
+    DrawingSurface(WebView web){
+        super(web.getContext());
+        this.web=web;
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+    @Override public boolean onTouchEvent(MotionEvent event){
+        if(event.getActionMasked()==MotionEvent.ACTION_DOWN &&
+           event.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS)return false;
+        MotionEvent copy=MotionEvent.obtain(event);
+        try{
+            copy.offsetLocation(getLeft()-web.getLeft(),getTop()-web.getTop());
+            web.dispatchTouchEvent(copy);
+            return true;
+        }finally{copy.recycle();}
     }
 }
