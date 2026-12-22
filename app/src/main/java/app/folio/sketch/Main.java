@@ -34,6 +34,35 @@ public class Main extends Activity {
         return root.getClass().getSimpleName()+": "+detail.substring(0,Math.min(120,detail.length()));
     }
     String contextState="OK";
+    private static String compatibility;
+    // SDMDevice caches its method lookups. Configure the lab process before
+    // initializing any Onyx object. Never request a class-wide exemption.
+    private static synchronized void prepareDisplay(){
+        if(compatibility!=null)return;
+        String[] methods={
+            "getEpdToViewMatrix","mapToRawTouchPoint","mapFromRawTouchPoint",
+            "mapToView","mapToEpd","getTouchWidth","getTouchHeight",
+            "getMaxTouchPressure","getEpdWidth","getEpdHeight",
+            "setStrokeColor","setStrokeWidth","setStrokeStyle","setPainterStyle",
+            "getStrokeParameters","setStrokeParameters","setBrushRawDrawingEnabled",
+            "setEraserRawDrawingEnabled","setScreenHandWritingPenState",
+            "setScreenHandWritingRegionLimit","setScreenHandWritingRegionMode",
+            "setScreenHandWritingRegionExclude","getPenState","isValidPenState",
+            "startStroke","addStrokePoint","finishStroke","penUp","moveTo","lineTo",
+            "quadTo","handwritingRepaint","postInvalidateWithUpdateMode",
+            "invalidateWithUpdateMode","refreshScreen","byPass"
+        };
+        String[] signatures=new String[methods.length];
+        for(int i=0;i<methods.length;i++)signatures[i]="Landroid/view/View;->"+methods[i]+"(";
+        try{
+            boolean accepted=org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions(signatures);
+            compatibility=accepted?"Request accepted":"Request declined";
+        }catch(RuntimeException|LinkageError e){compatibility=issue(e);}
+    }
+    @Override protected void attachBaseContext(android.content.Context base){
+        super.attachBaseContext(base);
+        prepareDisplay();
+    }
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         try{com.onyx.android.sdk.rx.RxManager.Builder.initAppContext(getApplicationContext());}
@@ -54,7 +83,7 @@ public class Main extends Activity {
         TextView info=new TextView(this);
         info.setTextSize(16);info.setTextColor(Color.BLACK);
         info.setText((previous==null?"":previous.report()+"\n\n")+
-            "Select a brush to start a fresh page. Wait for READY. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
+            "BOOX display compatibility: "+compatibility+"\nSelect a brush to start a fresh page. Wait for ONYX TEST or ANDROID FALLBACK. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
         controls.addView(info);
         CheckBox region=new CheckBox(this);
         region.setText("Use SDK default area (skip setLimitRect)");
@@ -66,7 +95,7 @@ public class Main extends Activity {
         controls.addView(retry);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 4":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 5":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
@@ -360,7 +389,7 @@ public class Main extends Activity {
                 catch(RuntimeException|LinkageError e){paper.invalidate();}});
         }
         synchronized String report(){
-            return "Lab 4   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 5   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
                 "\nView matrix: "+matrixApi+"\nView map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
