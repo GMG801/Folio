@@ -334,7 +334,14 @@ public final class PenAdapter {
                 if(buffer!=null){buffer.detach();buffer=null;}
                 return;
             }
-            readerThread.execute(()->super.release());
+            readerThread.execute(()->{
+                super.release();
+                web.post(()->{
+                    if(direct!=null||!web.isAttachedToWindow())return;
+                    try{EpdController.invalidate(web,UpdateMode.GU);}
+                    catch(RuntimeException|LinkageError ignored){web.invalidate();}
+                });
+            });
         }
         final class Line {
             final RapidCounts stats=counts;
@@ -385,6 +392,13 @@ public final class PenAdapter {
         @Override public boolean onTouchEvent(MotionEvent e){
             int action=e.getActionMasked();
             if(action==MotionEvent.ACTION_DOWN){
+                if(e.getPointerCount()==0)return false;
+                if(e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER&&ready&&!rawDown&&box.contains((int)e.getX(),(int)e.getY())){
+                    removeCallbacks(idle);
+                    idle.run();
+                    web.invalidate();
+                    return false; // Give the original gesture to WebView.
+                }
                 if(e.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS||!box.contains((int)e.getX(),(int)e.getY()))return false;
                 removeCallbacks(idle);
                 counts.downs.incrementAndGet();
