@@ -81,13 +81,18 @@ public final class PenAdapter {
     }
 
     // The SDK paints only a transient preview. WebView remains the sole stroke owner.
-    private Rapid rapid;
+    private volatile Rapid rapid;
     private volatile String rapidState="Off";
-    private final AtomicInteger activations=new AtomicInteger(),rawPens=new AtomicInteger(),
-        refreshes=new AtomicInteger(),androidPens=new AtomicInteger();
+    private static final class RapidCounts {
+        final AtomicInteger activity=new AtomicInteger(),requests=new AtomicInteger(),
+            starts=new AtomicInteger(),refreshes=new AtomicInteger(),downs=new AtomicInteger();
+    }
+    private volatile RapidCounts counts=new RapidCounts();
+    @JavascriptInterface public void resetRapidStats(){counts=new RapidCounts();}
     @JavascriptInterface public String rapidStats(){
-        return rapidState+" / Pen active "+activations+" / Raw starts "+rawPens+
-            " / SDK refresh "+refreshes+" / Android downs "+androidPens;
+        RapidCounts c=counts;
+        return rapidState+" / Pen active "+c.activity+" / Enable requests "+c.requests+
+            " / Raw starts "+c.starts+" / SDK refresh "+c.refreshes+" / Android downs "+c.downs;
     }
     @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay){
         web.post(()->{
@@ -120,7 +125,8 @@ public final class PenAdapter {
     private final class Rapid extends android.view.SurfaceView implements android.view.SurfaceHolder.Callback{
         final Rect box;
         float width;
-        int delay,epoch;
+        int delay;
+        volatile int epoch;
         TouchHelper sdk;
         Rapid(Rect area,float px,int ms){
             super(web.getContext());box=area;width=px;delay=ms;
@@ -129,7 +135,7 @@ public final class PenAdapter {
         }
         @Override public boolean onTouchEvent(MotionEvent e){
             if(e.getActionMasked()==MotionEvent.ACTION_DOWN&&e.getToolType(0)==MotionEvent.TOOL_TYPE_STYLUS)
-                androidPens.incrementAndGet();
+                counts.downs.incrementAndGet();
             return false;
         }
         void releasePen(){
@@ -162,16 +168,25 @@ public final class PenAdapter {
                 if(blank!=null)try{blank.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);}
                 finally{h.unlockCanvasAndPost(blank);}
                 sdk=TouchHelper.create(this,TouchHelper.FEATURE_SF_TOUCH_RENDER,new RawInputCallback(){
-                    void signal(boolean active){
+                    // Each surface generation owns its gate. Filter repeated activity
+                    // before posting to the UI thread, preserving transition order.
+                    private boolean requested;
+                    synchronized void signal(boolean active){
+                        if(rapid!=Rapid.this||epoch!=id)return;
+                        RapidCounts c=counts;
+                        if(active)c.activity.incrementAndGet();
+                        else c.refreshes.incrementAndGet();
+                        if(requested==active)return;
+                        requested=active;
                         web.post(()->{
                             if(rapid!=Rapid.this||epoch!=id||sdk==null)return;
                             try{
                                 if(active){
-                                    activations.incrementAndGet();
-                                    sdk.setRawDrawingEnabled(true);
+                                    c.requests.incrementAndGet();
+                                    // Reader stays open. Avoid the combined call that resets defaults.
                                     sdk.setRawDrawingRenderEnabled(true);
+                                    style();
                                 }else{
-                                    refreshes.incrementAndGet();
                                     sdk.setRawDrawingRenderEnabled(false);
                                     web.invalidate(box);
                                 }
@@ -181,7 +196,7 @@ public final class PenAdapter {
                     @Override public void onPenActive(TouchPoint p){signal(true);}
                     @Override public void onPenUpRefresh(android.graphics.RectF r){signal(false);}
                     @Override public void onBeginRawDrawing(boolean b,TouchPoint p){
-                        if(rapid==Rapid.this&&epoch==id)rawPens.incrementAndGet();
+                        if(rapid==Rapid.this&&epoch==id)counts.starts.incrementAndGet();
                     }
                     @Override public void onEndRawDrawing(boolean b,TouchPoint p){}
                     @Override public void onRawDrawingTouchPointMoveReceived(TouchPoint p){}
@@ -195,10 +210,11 @@ public final class PenAdapter {
                 sdk.setStrokeColor(previewColor);
                 sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
                 sdk.openRawDrawing();
-                sdk.setStrokeWidth(width);
+                if(sdk.isRawDrawingRenderEnabled())sdk.setRawDrawingRenderEnabled(false);
                 sdk.setLimitRect(new Rect(0,0,w,height),new ArrayList<Rect>());
                 if(!sdk.isRawDrawingInputEnabled())sdk.setRawInputReaderEnable(true);
                 rapidState=sdk.isRawDrawingInputEnabled()?"Reader enabled":"Reader off";
+                style();
             }catch(RuntimeException|LinkageError ex){error(ex);}
         }
     }
