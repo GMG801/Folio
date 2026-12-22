@@ -902,6 +902,7 @@ async function goHome(){if(booxWanted)leaveBoox();
  stopCam();hide();current=null;choose('Pen');$('#home').hidden=false;$('#searchDrawings').value='';busy=false;showShelf()
 }
 function enter(meta,d,v){
+ resetInkCounts();
  clearTimeout(saveTimer);current=meta;D=d;historyBack=[];forward=[];selected.clear();cache.clear();resetPoints();hide();
  $('#home').hidden=true;$('#editorBox').hidden=true;choose('Pen');
  if(v){center=v.center;scale=v.scale;view(v.r,v.u)}
@@ -1202,12 +1203,17 @@ function toggleRapid(on){
  if(on){eink=true;fastStylus=true;fastInput()}
  fwSync();panel('Ink');draw()
 }
+function resetInkCounts(){
+ fwHits=fwCommits=fwChanges=fwRetries=0;
+ window.BooxInk?.resetRapidStats?.()
+}
+function resetInkPanel(){resetInkCounts();panel('Ink')}
 function rapidSettings(){
  if(!window.BooxInk?.rapidBounds)return '';
  const status=window.BooxInk.rapidStats();
  return '<label>Rapid Ink (experimental)<input type=checkbox '+(rapidOn?'checked':'')+' onchange="toggleRapid(this.checked)"></label>'+
  '<p>Disable BOOX firmware handwriting for Folio first. Use solid Pen. Close this panel to activate. Android ink stays live. Resets on restart.</p>'+
- '<p>Last session state / cumulative counts<br>'+status+'</p>'+
+ '<p>Last reader state / counts since opening or reset<br>'+status+'</p><button onclick="resetInkPanel()">Reset ink counters</button>'+
  (rapidOn?'<label>SDK refresh delay <output id="idleMs">'+fwDelay+' ms</output></label><input type=range min=100 max=3000 step=50 value="'+fwDelay+'" oninput="setIdle(this.value)">':'')
 }
 function fwSettings(){
@@ -1218,7 +1224,7 @@ function fwSettings(){
  '<label>Delay Folio ink until idle<input type="checkbox" '+(fwQuiet?'checked':'')+' onchange="fwQuiet=this.checked;localStorage.folioQuiet=fwQuiet?1:&quot;off&quot;"></label>'+
  '<p>If the BOOX preview fails, ink appears after the delay. Turn this off for live Android ink.</p>'+
  '<label>Rearm canvas after each lift<input type="checkbox" '+(fwRetry?'checked':'')+' onchange="fwRetry=this.checked;localStorage.folioRetry=fwRetry?&quot;on&quot;:0"></label>'+
- '<p>This session: '+fwHits+' canvas pen downs / '+fwCommits+' deferred strokes / '+fwChanges+' target changes / '+fwRetries+' rearm requests. These count Folio events only.</p>'+
+ '<p>Since opening or reset: '+fwHits+' canvas pen downs / '+fwCommits+' deferred strokes / '+fwChanges+' target changes / '+fwRetries+' rearm requests. These count Folio events only.</p>'+
  '<label>Redraw after lift <output id="idleMs">'+fwDelay+' ms</output></label><input aria-label="Redraw delay" type="range" min="100" max="3000" step="50" value="'+fwDelay+'" oninput="setIdle(this.value)">';
 }
 function setIdle(value){
