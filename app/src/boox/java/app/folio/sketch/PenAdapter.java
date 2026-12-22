@@ -68,6 +68,141 @@ public final class PenAdapter {
             web.addJavascriptInterface(this, "BooxInk");
     }
 
+
+    private int previewColor=Color.BLACK;
+    @JavascriptInterface public void setInkColor(String hex){
+        if(hex==null||!hex.matches("#[0-9A-Fa-f]{6}"))return;
+        web.post(()->{
+            previewColor=Color.parseColor(hex);
+            if(helper!=null)try{helper.setStrokeColor(previewColor);}
+            catch(RuntimeException|LinkageError ignored){}
+            if(rapid!=null)rapid.style();
+        });
+    }
+
+    // The SDK paints only a transient preview. WebView remains the sole stroke owner.
+    private Rapid rapid;
+    private volatile String rapidState="Off";
+    private final AtomicInteger activations=new AtomicInteger(),rawPens=new AtomicInteger(),
+        refreshes=new AtomicInteger(),androidPens=new AtomicInteger();
+    @JavascriptInterface public String rapidStats(){
+        return rapidState+" / Pen active "+activations+" / Raw starts "+rawPens+
+            " / SDK refresh "+refreshes+" / Android downs "+androidPens;
+    }
+    @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay){
+        web.post(()->{
+            Rect box=new Rect(l,t,r,b);
+            if(helper!=null||!web.isShown()||!web.hasWindowFocus()||
+               !(web.getParent() instanceof android.widget.FrameLayout)||
+               !box.intersect(0,0,web.getWidth(),web.getHeight())||!Double.isFinite(width)){
+                stopRapid();return;
+            }
+            float px=(float)Math.max(1,Math.min(128,width));
+            int ms=Math.max(100,Math.min(3000,delay));
+            if(rapid!=null&&rapid.box.equals(box)){
+                rapid.width=px;rapid.delay=ms;rapid.style();return;
+            }
+            stopRapid();
+            rapidState="Waiting for surface";
+            rapid=new Rapid(box,px,ms);
+            android.widget.FrameLayout.LayoutParams lp=new android.widget.FrameLayout.LayoutParams(box.width(),box.height());
+            lp.gravity=android.view.Gravity.LEFT|android.view.Gravity.TOP;
+            lp.leftMargin=box.left;lp.topMargin=box.top;
+            ((ViewGroup)web.getParent()).addView(rapid,lp);
+        });
+    }
+    private void stopRapid(){
+        Rapid old=rapid;rapid=null;
+        if(old==null)return;
+        old.releasePen();
+        if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);
+    }
+    private final class Rapid extends android.view.SurfaceView implements android.view.SurfaceHolder.Callback{
+        final Rect box;
+        float width;
+        int delay,epoch;
+        TouchHelper sdk;
+        Rapid(Rect area,float px,int ms){
+            super(web.getContext());box=area;width=px;delay=ms;
+            setZOrderOnTop(true);getHolder().setFormat(PixelFormat.TRANSPARENT);
+            setClickable(false);setFocusable(false);getHolder().addCallback(this);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e){
+            if(e.getActionMasked()==MotionEvent.ACTION_DOWN&&e.getToolType(0)==MotionEvent.TOOL_TYPE_STYLUS)
+                androidPens.incrementAndGet();
+            return false;
+        }
+        void releasePen(){
+            epoch++;
+            TouchHelper old=sdk;sdk=null;
+            if(old!=null){
+                try{old.setRawDrawingEnabled(false);}catch(RuntimeException|LinkageError ignored){}
+                try{old.closeRawDrawing();}catch(RuntimeException|LinkageError ignored){}
+            }
+        }
+        void error(Throwable ex){
+            rapidState="Android fallback: "+ex.getClass().getSimpleName();releasePen();
+        }
+        void style(){
+            if(sdk==null)return;
+            try{
+                sdk.setPenUpRefreshTimeMs(delay);
+                sdk.setStrokeColor(previewColor);
+                sdk.setStrokeWidth(width);
+            }catch(RuntimeException|LinkageError ex){error(ex);}
+        }
+        @Override public void surfaceCreated(android.view.SurfaceHolder h){}
+        @Override public void surfaceDestroyed(android.view.SurfaceHolder h){releasePen();}
+        @Override public void surfaceChanged(android.view.SurfaceHolder h,int fmt,int w,int height){
+            if(rapid!=this||w<=0||height<=0)return;
+            releasePen();
+            final int id=epoch;
+            try{
+                Canvas blank=h.lockCanvas();
+                if(blank!=null)try{blank.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);}
+                finally{h.unlockCanvasAndPost(blank);}
+                sdk=TouchHelper.create(this,TouchHelper.FEATURE_SF_TOUCH_RENDER,new RawInputCallback(){
+                    void signal(boolean active){
+                        web.post(()->{
+                            if(rapid!=Rapid.this||epoch!=id||sdk==null)return;
+                            try{
+                                if(active){
+                                    activations.incrementAndGet();
+                                    sdk.setRawDrawingEnabled(true);
+                                    sdk.setRawDrawingRenderEnabled(true);
+                                }else{
+                                    refreshes.incrementAndGet();
+                                    sdk.setRawDrawingRenderEnabled(false);
+                                    web.invalidate(box);
+                                }
+                            }catch(RuntimeException|LinkageError ex){error(ex);}
+                        });
+                    }
+                    @Override public void onPenActive(TouchPoint p){signal(true);}
+                    @Override public void onPenUpRefresh(android.graphics.RectF r){signal(false);}
+                    @Override public void onBeginRawDrawing(boolean b,TouchPoint p){
+                        if(rapid==Rapid.this&&epoch==id)rawPens.incrementAndGet();
+                    }
+                    @Override public void onEndRawDrawing(boolean b,TouchPoint p){}
+                    @Override public void onRawDrawingTouchPointMoveReceived(TouchPoint p){}
+                    @Override public void onRawDrawingTouchPointListReceived(TouchPointList p){}
+                    @Override public void onBeginRawErasing(boolean b,TouchPoint p){}
+                    @Override public void onEndRawErasing(boolean b,TouchPoint p){}
+                    @Override public void onRawErasingTouchPointMoveReceived(TouchPoint p){}
+                    @Override public void onRawErasingTouchPointListReceived(TouchPointList p){}
+                });
+                sdk.setPenUpRefreshTimeMs(delay);
+                sdk.setStrokeColor(previewColor);
+                sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
+                sdk.openRawDrawing();
+                sdk.setStrokeWidth(width);
+                sdk.setLimitRect(new Rect(0,0,w,height),new ArrayList<Rect>());
+                if(!sdk.isRawDrawingInputEnabled())sdk.setRawInputReaderEnable(true);
+                rapidState=sdk.isRawDrawingInputEnabled()?"Reader enabled":"Reader off";
+            }catch(RuntimeException|LinkageError ex){error(ex);}
+        }
+    }
+
     boolean inUse() { return helper != null; }
 
     @JavascriptInterface public void stop() { web.post(this::close); }
@@ -93,7 +228,7 @@ public final class PenAdapter {
                 helper.openRawDrawing();
                 helper.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
                 helper.setStrokeWidth(sdkWidth());
-                helper.setStrokeColor(Color.BLACK);
+                helper.setStrokeColor(previewColor);
                 helper.setRawDrawingEnabled(true);
                 if (!helper.isRawDrawingCreated() || !helper.isRawDrawingRenderEnabled()
                         || !helper.isRawDrawingInputEnabled()) { fail(); return; }
@@ -111,6 +246,7 @@ public final class PenAdapter {
         });
     }
     void close() {
+        stopRapid();
         generation++;
         web.setOnTouchListener(null);
         for (Preview preview:previews) web.getOverlay().remove(preview);
@@ -158,11 +294,13 @@ public final class PenAdapter {
     // Immutable segments cross from the UI thread to AndroidX's drawing thread.
     private static final class Segment {
         final float x,y,x2,y2,width;
-        Segment(float x,float y,float x2,float y2,float width){
+        final int color;
+        Segment(float x,float y,float x2,float y2,float width,int color){
+            this.color=color;
             this.x=x;this.y=y;this.x2=x2;this.y2=y2;this.width=width;
         }
         void draw(Canvas c,Paint p){
-            p.setStrokeWidth(width);
+            p.setColor(color);p.setStrokeWidth(width);
             if(x==x2 && y==y2)c.drawPoint(x,y,p);
             else c.drawLine(x,y,x2,y2,p);
         }
@@ -203,6 +341,7 @@ public final class PenAdapter {
         final JSONArray samples=new JSONArray();
         final int pointer;
         final float base;
+        final int color=previewColor;
         float x,y,factor=1;
         int sent;
         final long down=SystemClock.uptimeMillis();
@@ -252,7 +391,7 @@ public final class PenAdapter {
             if(!first && f<line.factor)f=line.factor*.86f+f*.14f;
             line.factor=f;
             if(first){line.x=x;line.y=y;}
-            line.segments.add(new Segment(line.x,line.y,x,y,Math.max((float)(.6*scale),line.base*f)));
+            line.segments.add(new Segment(line.x,line.y,x,y,Math.max((float)(.6*scale),line.base*f),line.color));
             line.x=x;line.y=y;
             try {
                 line.samples.put(new JSONArray().put((x-rect.left)/scale)
