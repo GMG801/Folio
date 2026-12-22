@@ -161,6 +161,8 @@ public class Main extends Activity {
         volatile String mapping="pending";
         int positive,zero,inside;
         float minX=Float.POSITIVE_INFINITY,minY=minX,maxX=Float.NEGATIVE_INFINITY,maxY=maxX;
+        final ArrayList<Sample> stream=new ArrayList<>();
+        final ArrayList<Sample> batch=new ArrayList<>();
         Sample last;
         volatile String step="Startup";
         String driver="",detected="Off",before="",after="",matrixApi="",pointApi="";
