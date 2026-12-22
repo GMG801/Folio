@@ -1,6 +1,9 @@
 package app.folio.sketch;
 
 import android.app.*;
+import com.onyx.android.sdk.device.Device;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import android.graphics.*;
 import android.os.*;
 import android.view.*;
@@ -23,12 +26,18 @@ public class Main extends Activity {
     final int[] colors={Color.BLACK,0xffb42020,0xff1548a0};
     final int[] widths={6,16,32};
     int brush;
-    boolean menu,defaultRegion;
+    boolean menu,defaultRegion,redetect;
+    static String issue(Throwable e){
+        Throwable root=e.getCause()==null?e:e.getCause();
+        String detail=root.getMessage();
+        if(detail==null)return root.getClass().getSimpleName();
+        return root.getClass().getSimpleName()+": "+detail.substring(0,Math.min(120,detail.length()));
+    }
     String contextState="OK";
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         try{com.onyx.android.sdk.rx.RxManager.Builder.initAppContext(getApplicationContext());}
-        catch(RuntimeException|LinkageError e){contextState=e.getClass().getSimpleName();}
+        catch(RuntimeException|LinkageError e){contextState=issue(e);}
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         paper=new Paper();
         setContentView(paper);
@@ -50,16 +59,20 @@ public class Main extends Activity {
         region.setText("Use SDK default area (skip setLimitRect)");
         region.setChecked(defaultRegion);
         controls.addView(region);
+        CheckBox retry=new CheckBox(this);
+        retry.setText("Repeat SDK device detection before opening pen");
+        retry.setChecked(redetect);
+        controls.addView(retry);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 3":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
             int index=i;
             Button button=new Button(this);button.setText(labels[i]);
             button.setOnClickListener(v->{
-                defaultRegion=region.isChecked();brush=index;dialog.dismiss();menu=false;
+                redetect=retry.isChecked();defaultRegion=region.isChecked();brush=index;dialog.dismiss();menu=false;
                 paper.post(()->start());
             });
             controls.addView(button);
@@ -72,6 +85,8 @@ public class Main extends Activity {
         paper.bitmap.eraseColor(Color.WHITE);
         Session s=new Session();session=s;paper.invalidate();
         try{
+            s.probe();
+            s.step="Create TouchHelper";
             s.sdk=TouchHelper.create(paper,TouchHelper.FEATURE_ALL_TOUCH_RENDER,s,false);
             worker.execute(s::open);
         }catch(RuntimeException|LinkageError e){s.fail(e);}
@@ -147,39 +162,92 @@ public class Main extends Activity {
         int positive,zero,inside;
         float minX=Float.POSITIVE_INFINITY,minY=minX,maxX=Float.NEGATIVE_INFINITY,maxY=maxX;
         Sample last;
-        String mappingReport(){
+        volatile String step="Startup";
+        String driver="",detected="Off",before="",after="",matrixApi="",pointApi="";
+        String currentDriver(){
             try{
-                RectF raw=EpdController.mapToRawTouchPoint(paper,new RectF(area));
-                if(raw==null)return "null raw area";
-                String size=Math.round(raw.width())+" x "+Math.round(raw.height());
+                Object device=Device.currentDevice();
+                return Device.currentDeviceIndex()+" / "+(device==null?"null":device.getClass().getSimpleName());
+            }catch(RuntimeException|LinkageError e){return issue(e);}
+        }
+        // Use ordinary public lookup, with no change to platform access restrictions.
+        String inspect(boolean matrix){
+            try{
+                Method method=matrix?View.class.getMethod("getEpdToViewMatrix"):
+                    View.class.getMethod("mapToRawTouchPoint",View.class,float[].class,float[].class);
+                if(!Modifier.isStatic(method.getModifiers()))return "visible, non-static";
+                if(matrix){
+                    Object value=method.invoke(null);
+                    if(value==null)return "visible, returned null";
+                    if(!(value instanceof float[]))return "returned "+value.getClass().getSimpleName();
+                    float[] data=(float[])value;
+                    return data.length+" values"+(data.length<11?" (need 11)":" / scale "+data[9]+", "+data[10]);
+                }
+                float[] center={area.width()*.5f,area.height()*.5f};
+                float[] out={Float.NaN,Float.NaN};
+                method.invoke(null,paper,center,out);
+                if(!Float.isFinite(out[0])||!Float.isFinite(out[1]))return "visible, no finite result";
+                return "center -> "+Math.round(out[0])+", "+Math.round(out[1]);
+            }catch(NoSuchMethodException e){return "not visible (absent or restricted)";}
+            catch(ReflectiveOperationException|RuntimeException|LinkageError e){return issue(e);}
+        }
+        void probe(){
+            driver=currentDriver();
+            before=mappingReport();
+            if(redetect){
+                try{
+                    Object device=Device.detectDevice();
+                    detected=device==null?"null":device.getClass().getSimpleName();
+                }catch(RuntimeException|LinkageError e){detected=issue(e);}
+                detected+=" / current "+currentDriver();
+                after=mappingReport();
+            }
+            matrixApi=inspect(true);
+            pointApi=inspect(false);
+        }
+        String mappingReport(){
+            RectF raw=null;
+            String result;
+            try{
+                raw=EpdController.mapToRawTouchPoint(paper,new RectF(area));
+                result=raw==null?"null area":Math.round(raw.width())+" x "+Math.round(raw.height());
+            }catch(RuntimeException|LinkageError e){result=issue(e);}
+            try{
                 Matrix transform=EpdController.getRawTouchPointToScreenMatrix();
-                if(transform==null)return size+" / no matrix";
+                if(transform==null)return result+" / no matrix";
+                if(!transform.invert(new Matrix()))return result+" / singular matrix";
+                if(raw==null)return result+" / matrix present";
                 RectF back=new RectF();
                 transform.mapRect(back,raw);
-                return size+" / back "+Math.round(back.width())+" x "+Math.round(back.height());
-            }catch(RuntimeException|LinkageError e){return e.getClass().getSimpleName();}
+                return result+" / back "+Math.round(back.width())+" x "+Math.round(back.height());
+            }catch(RuntimeException|LinkageError e){return result+" / "+issue(e);}
         }
-        final ArrayList<Sample> stream=new ArrayList<>(),batch=new ArrayList<>();
         void open(){
             try{
+                step="Brush";
                 sdk.setStrokeWidth(width);
                 sdk.enableFingerTouch(false);
                 sdk.onlyEnableFingerTouch(false);
                 sdk.setStrokeColor(color);
+                step="Area";
                 if(!skip)sdk.setLimitRect(area,new ArrayList<Rect>());
+                step="Open raw";
                 sdk.openRawDrawing();
                 sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
                 sdk.setStrokeWidth(width);
                 sdk.setStrokeColor(color);
                 sdk.setRawDrawingRenderEnabled(false);
+                step="Enable";
                 sdk.setRawDrawingEnabled(true);
+                step="Reader state";
                 mapping=mappingReport();
                 status="Created / input / render   "+sdk.isRawDrawingCreated()+" / "+sdk.isRawDrawingInputEnabled()+" / "+sdk.isRawDrawingRenderEnabled();
+                step="Input";
                 paper.post(()->{if(session==this){ready=true;paper.invalidate();}});
             }catch(RuntimeException|LinkageError e){fail(e);}
         }
         void fail(Throwable e){
-            status=e.getClass().getSimpleName()+" "+e.getMessage();
+            status=step+" / "+issue(e);
             paper.post(()->{if(session==this)options(this);});
         }
         void add(ArrayList<Sample> dest,TouchPoint p){
@@ -231,8 +299,11 @@ public class Main extends Activity {
                 catch(RuntimeException|LinkageError e){paper.invalidate();}});
         }
         synchronized String report(){
-            return "Lab 2   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
-                "\nRaw area "+mapping+
+            return "Lab 3   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+                "\nDriver "+driver+"\nRepeat "+detected+
+                "\nView matrix: "+matrixApi+"\nView map: "+pointApi+
+                "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
+                "\nAfter open "+mapping+
                 "\nPressure > 0: "+positive+"   at origin "+zero+"   inside "+inside+
                 (positive==0?"":"\nPressed X "+Math.round(minX)+" to "+Math.round(maxX)+"   Y "+Math.round(minY)+" to "+Math.round(maxY))+
                 "\n"+status+"\n"+area.width()+" x "+area.height()+" px   /   "+width+" px brush"+
