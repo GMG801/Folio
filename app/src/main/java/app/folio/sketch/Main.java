@@ -22,7 +22,27 @@ import java.util.concurrent.ExecutorService;
 public class Main extends Activity {
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     Paper paper;
-    Session session;
+    volatile Session session;
+    String previousExit(){
+        if(Build.VERSION.SDK_INT<30)return "";
+        try{
+            java.util.List<ApplicationExitInfo> exits=getSystemService(ActivityManager.class)
+                .getHistoricalProcessExitReasons(getPackageName(),0,1);
+            if(exits.isEmpty())return "No previous exit recorded.\n";
+            ApplicationExitInfo e=exits.get(0);
+            String reason;
+            switch(e.getReason()){
+                case ApplicationExitInfo.REASON_CRASH:reason="Java crash";break;
+                case ApplicationExitInfo.REASON_CRASH_NATIVE:reason="Native crash";break;
+                case ApplicationExitInfo.REASON_ANR:reason="App unresponsive";break;
+                case ApplicationExitInfo.REASON_LOW_MEMORY:reason="Low memory";break;
+                case ApplicationExitInfo.REASON_SIGNALED:reason="Signal";break;
+                default:reason="Reason "+e.getReason();
+            }
+            return "Last exit: "+reason+" / status "+e.getStatus()+" / "+new java.util.Date(e.getTimestamp())+
+                "\nLast sampled RSS "+e.getRss()/1024+" MB\n";
+        }catch(RuntimeException ignored){return "Exit history unavailable\n";}
+    }
     final int[] colors={Color.BLACK,0xffb42020,0xff1548a0};
     final int[] widths={6,16,32};
     int brush;
@@ -90,8 +110,8 @@ public class Main extends Activity {
         controls.setPadding(36,16,36,16);
         TextView info=new TextView(this);
         info.setTextSize(16);info.setTextColor(Color.BLACK);
-        info.setText((previous==null?"":previous.report()+"\n\n")+
-            "BOOX display compatibility: "+compatibility+"\nSelect a brush to start a fresh page. Wait for ONYX TEST or ANDROID FALLBACK. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
+        info.setText((previous==null?previousExit():previous.report()+"\n\n")+
+            "BOOX display compatibility: "+compatibility+"\nSelect a brush to start a fresh page. Wait for ONYX TEST or ANDROID FALLBACK. Draw 10 lines and watch for ink before lifting. Tap the top bar with a finger for results, or use Back.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
         controls.addView(info);
         CheckBox region=new CheckBox(this);
         region.setText("Use SDK default area (skip setLimitRect)");
@@ -103,7 +123,7 @@ public class Main extends Activity {
         controls.addView(retry);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 6":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 7":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
@@ -149,6 +169,7 @@ public class Main extends Activity {
         Session old=session;session=null;
         if(old==null||worker.isShutdown())return;
         old.ready=false;
+        paper.removeCallbacks(old.repaint);
         worker.execute(()->{
             if(old.sdk==null)return;
             try{old.sdk.setRawDrawingEnabled(false);}catch(RuntimeException|LinkageError ignored){}
@@ -167,6 +188,7 @@ public class Main extends Activity {
     final class Paper extends View {
         Bitmap bitmap;
         final Paint text=new Paint(Paint.ANTI_ALIAS_FLAG);
+        boolean resultTap;
         Paper(){super(Main.this);text.setTextSize(16*getResources().getDisplayMetrics().scaledDensity);}
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){
             super.onSizeChanged(w,h,ow,oh);
@@ -179,15 +201,18 @@ public class Main extends Activity {
             if(s==null)return;
             c.drawBitmap(bitmap,0,0,null);
             text.setColor(s.color);
-            c.drawText(s.ready?(s.software?"ANDROID FALLBACK":"ONYX TEST")+"   /   Tap for results":"Preparing pen...",24,text.getTextSize()*2,text);
+            c.drawText(s.ready?(s.software?"ANDROID FALLBACK":"ONYX TEST")+"   /   Tap here for results":"Preparing pen...",24,text.getTextSize()*2,text);
         }
         @Override public boolean onTouchEvent(MotionEvent event){
             Session s=session;
             if(s==null)return true;
             int action=event.getActionMasked(),type=event.getToolType(0);
             if(type==MotionEvent.TOOL_TYPE_FINGER){
-                if(action==MotionEvent.ACTION_UP&&event.getEventTime()-event.getDownTime()<450)
-                    post(()->{if(session==s)options(s);});
+                float bar=56*getResources().getDisplayMetrics().density;
+                if(action==MotionEvent.ACTION_DOWN)resultTap=event.getY()<bar;
+                if(event.getPointerCount()>1||event.getY()>=bar||s.inStroke)resultTap=false;
+                if(resultTap&&action==MotionEvent.ACTION_UP&&event.getEventTime()-event.getDownTime()<450)
+                    post(()->{if(session==s&&!s.inStroke)options(s);});
                 return true;
             }
             if(!s.ready)return true;
@@ -256,7 +281,11 @@ public class Main extends Activity {
         float minX=Float.POSITIVE_INFINITY,minY=minX,maxX=Float.NEGATIVE_INFINITY,maxY=maxX;
         final ArrayList<Sample> stream=new ArrayList<>();
         final ArrayList<Sample> batch=new ArrayList<>();
-        Sample last;
+        float activeX,activeY,activeP;
+        boolean hasActive;
+        volatile boolean inStroke;
+        int reductions,skipped,callbackErrors;
+        static final int LIMIT=8192;
         volatile String step="Startup";
         String driver="",detected="Off",before="",after="",matrixApi="",pointApi="";
         String currentDriver(){
@@ -323,6 +352,7 @@ public class Main extends Activity {
             }catch(RuntimeException|LinkageError e){return result+" / "+issue(e);}
         }
         void open(){
+            if(session!=this)return;
             try{
                 step="Brush";
                 sdk.setStrokeWidth(width);
@@ -351,18 +381,37 @@ public class Main extends Activity {
             paper.post(()->{if(session==this)options(this);});
         }
         void add(ArrayList<Sample> dest,TouchPoint p){
-            if(p==null)return;
+            if(session!=this||!inStroke||p==null)return;
             Sample q=new Sample(p);
             if(!Float.isFinite(q.x)||!Float.isFinite(q.y))return;
+            if(dest.size()>=LIMIT){
+                for(int i=1;i<LIMIT/2;i++)dest.set(i,dest.get(i*2));
+                dest.subList(LIMIT/2,LIMIT).clear();
+                reductions++;
+            }
             dest.add(q);peak=Math.max(peak,q.p);
         }
-        void begin(TouchPoint p){stream.clear();batch.clear();add(stream,p);}
+        void begin(TouchPoint p){if(session!=this)return;inStroke=true;stream.clear();batch.clear();add(stream,p);}
         void receive(TouchPointList l){
-            if(l==null||l.getPoints()==null)return;
-            for(TouchPoint p:l.getPoints()){add(batch,p);points++;}
+            if(session!=this||!inStroke||l==null)return;
+            try{
+                java.util.List<TouchPoint> input=l.getPoints();
+                if(input==null)return;
+                int n=input.size();
+                points+=n;
+                // Only retain the SDK list if the move stream is missing samples.
+                if(n<=stream.size()+1&&stream.size()>1)return;
+                batch.clear();
+                int stride=1+Math.max(0,n-1)/LIMIT;
+                for(int i=0;i<n;i+=stride)add(batch,input.get(i));
+                if(n>1&&(n-1)%stride!=0)add(batch,input.get(n-1));
+                if(stride>1)reductions++;
+            }catch(RuntimeException e){batch.clear();callbackErrors++;}
         }
         void finishLine(TouchPoint p,boolean erase){
+            if(session!=this||!inStroke){skipped++;return;}
             add(stream,p);
+            inStroke=false;
             ArrayList<Sample> path=new ArrayList<>(batch.size()>=2&&batch.size()>=stream.size()-2?batch:stream);
             stream.clear();batch.clear();
             if(path.isEmpty())return;
@@ -377,13 +426,13 @@ public class Main extends Activity {
                 painted++;paper.invalidate();
             });
         }
-        @Override public synchronized void onPenActive(TouchPoint p){active++;if(p!=null){last=new Sample(p);peak=Math.max(peak,last.p);
-                if(last.p>0){
+        @Override public synchronized void onPenActive(TouchPoint p){if(session!=this)return;active++;if(p!=null){hasActive=true;activeX=(float)p.getX();activeY=(float)p.getY();activeP=(float)p.getPressure();peak=Math.max(peak,activeP);
+                if(activeP>0){
                     positive++;
-                    if(last.x==0&&last.y==0)zero++;
-                    if(last.x>0&&last.y>0&&last.x<area.width()&&last.y<area.height())inside++;
-                    minX=Math.min(minX,last.x);maxX=Math.max(maxX,last.x);
-                    minY=Math.min(minY,last.y);maxY=Math.max(maxY,last.y);
+                    if(activeX==0&&activeY==0)zero++;
+                    if(activeX>0&&activeY>0&&activeX<area.width()&&activeY<area.height())inside++;
+                    minX=Math.min(minX,activeX);maxX=Math.max(maxX,activeX);
+                    minY=Math.min(minY,activeY);maxY=Math.max(maxY,activeY);
                 }}}
         @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){starts++;begin(p);}
         @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p){moves++;add(stream,p);}
@@ -394,12 +443,17 @@ public class Main extends Activity {
         @Override public synchronized void onRawErasingTouchPointListReceived(TouchPointList l){eraseLists++;receive(l);}
         @Override public synchronized void onEndRawErasing(boolean b,TouchPoint p){eraseEnds++;finishLine(p,true);}
         @Override public synchronized void onPenUpRefresh(RectF region){
+            if(session!=this)return;
             refresh++;
-            paper.post(()->{if(session==this)try{EpdController.invalidate(paper,UpdateMode.GU);}
-                catch(RuntimeException|LinkageError e){paper.invalidate();}});
+            paper.removeCallbacks(repaint);
+            paper.postDelayed(repaint,120);
         }
+        final Runnable repaint=()->{
+            if(session==this&&!inStroke)try{EpdController.invalidate(paper,UpdateMode.GU);}
+            catch(RuntimeException|LinkageError e){paper.invalidate();}
+        };
         synchronized String report(){
-            return "Lab 6   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 7   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
                 "\nSDM helper matrix: "+matrixApi+"\nSDM helper map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
@@ -408,11 +462,11 @@ public class Main extends Activity {
                 (positive==0?"":"\nPressed X "+Math.round(minX)+" to "+Math.round(maxX)+"   Y "+Math.round(minY)+" to "+Math.round(maxY))+
                 "\n"+status+"\n"+area.width()+" x "+area.height()+" px   /   "+width+" px brush"+
                 "\nOnyx active "+active+"   /   peak pressure "+peak+
-                "\nLast active XY "+(last==null?"none":Math.round(last.x)+", "+Math.round(last.y))+
+                "\nLast active XY "+(!hasActive?"none":Math.round(activeX)+", "+Math.round(activeY))+
                 "\nStarts "+starts+"   moves "+moves+"   ends "+ends+
                 "\nLists "+lists+"   points "+points+"   refresh "+refresh+
                 "\nEraser starts / moves / lists / ends  "+eraseStarts+" / "+eraseMoves+" / "+eraseLists+" / "+eraseEnds+
-                "\nOnyx bitmap strokes "+painted+" / Android ink "+androidStrokes+
+                "\nReduced / ignored ends / list errors "+reductions+" / "+skipped+" / "+callbackErrors+"\nOnyx bitmap strokes "+painted+" / Android ink "+androidStrokes+
                 "\nAndroid down / moves / up  "+down+" / "+motion+" / "+up+
                 "\nAndroid peak pressure "+String.format(Locale.US,"%.3f",androidPeak);
         }
