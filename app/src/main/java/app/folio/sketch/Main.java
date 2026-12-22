@@ -134,7 +134,7 @@ public class Main extends Activity {
     final int[] colors={Color.BLACK,0xffb42020,0xff1548a0};
     final int[] widths={6,16,32};
     int brush;
-    boolean menu,defaultRegion,redetect;
+    boolean menu,defaultRegion,redetect,forwardCopies;
     static String issue(Throwable e){
         Throwable root=e.getCause()==null?e:e.getCause();
         String detail=root.getMessage();
@@ -216,16 +216,20 @@ public class Main extends Activity {
         retry.setText("Repeat SDK device detection before opening pen");
         retry.setChecked(redetect);
         controls.addView(retry);
+        CheckBox copies=new CheckBox(this);
+        copies.setText("Forward copied pen events (only if raw ink fails)");
+        copies.setChecked(forwardCopies);
+        controls.addView(copies);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 8":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 8.1":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
             int index=i;
             Button button=new Button(this);button.setText(labels[i]);
             button.setOnClickListener(v->{
-                redetect=retry.isChecked();defaultRegion=region.isChecked();brush=index;dialog.dismiss();menu=false;
+                forwardCopies=copies.isChecked();redetect=retry.isChecked();defaultRegion=region.isChecked();brush=index;dialog.dismiss();menu=false;
                 paper.post(()->start());
             });
             controls.addView(button);
@@ -301,6 +305,7 @@ public class Main extends Activity {
         @Override public boolean onTouchEvent(MotionEvent event){
             Session s=session;
             if(s==null)return true;
+            if(event.getPointerCount()<1){resultTap=false;return true;}
             int action=event.getActionMasked(),type=event.getToolType(0);
             if(type==MotionEvent.TOOL_TYPE_FINGER){
                 float bar=56*getResources().getDisplayMetrics().density;
@@ -320,7 +325,13 @@ public class Main extends Activity {
                 invalidate();
                 return true;
             }
-            try{s.sdk.onTouchEvent(event);}catch(RuntimeException|LinkageError e){s.fail(e);}
+            // Raw reader runs independently. Never lend a framework-owned event to AppTouchRender.
+            if(s.copyEvents && event.getPointerCount()==1 &&
+                    (type==MotionEvent.TOOL_TYPE_STYLUS||type==MotionEvent.TOOL_TYPE_ERASER)){
+                // SDK may read the copy asynchronously. Do not recycle it on return.
+                try{s.sdk.onTouchEvent(MotionEvent.obtain(event));}
+                catch(RuntimeException|LinkageError e){s.fail(e);}
+            }
             return true;
         }
     }
@@ -370,7 +381,7 @@ public class Main extends Activity {
         int active,starts,ends,moves,lists,points,eraseStarts,eraseEnds,eraseMoves,eraseLists,refresh,painted;
         int down,up,motion;
         float androidPeak,peak;
-        final boolean skip=defaultRegion;
+        final boolean skip=defaultRegion,copyEvents=forwardCopies;
         volatile String mapping="pending";
         int positive,zero,inside;
         float minX=Float.POSITIVE_INFINITY,minY=minX,maxX=Float.NEGATIVE_INFINITY,maxY=maxX;
@@ -548,7 +559,7 @@ public class Main extends Activity {
             catch(RuntimeException|LinkageError e){paper.invalidate();}
         };
         synchronized String report(){
-            return "Lab 8   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 8.1 / "+(copyEvents?"Copied events":"Raw only")+" / context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
                 "\nSDM helper matrix: "+matrixApi+"\nSDM helper map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
