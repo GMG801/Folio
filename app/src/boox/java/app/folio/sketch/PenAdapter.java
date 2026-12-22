@@ -66,11 +66,49 @@ public final class PenAdapter {
     private volatile int generation;
     private final Runnable timeout = () -> fail();
 
+    private static String compatibility;
+    // The SDM driver resolves static methods here. View is the host argument.
+    private static final String DISPLAY_HELPER="android.onyx.ViewUpdateHelper";
+    // SDMDevice caches its method lookups. Configure the BOOX process before
+    // initializing any Onyx object. Never request a class-wide exemption.
+    private static synchronized void prepareDisplay(){
+        if(compatibility!=null)return;
+        String[] methods={
+            "getEpdToViewMatrix","mapToRawTouchPoint","mapFromRawTouchPoint",
+            "mapToView","mapToEpd","getTouchWidth","getTouchHeight",
+            "getMaxTouchPressure","getEpdWidth","getEpdHeight",
+            "setStrokeColor","setStrokeWidth","setStrokeStyle","setPainterStyle",
+            "getStrokeParameters","setStrokeParameters","setBrushRawDrawingEnabled",
+            "setEraserRawDrawingEnabled","setScreenHandWritingPenState",
+            "setScreenHandWritingRegionLimit","setScreenHandWritingRegionMode",
+            "setScreenHandWritingRegionExclude","getPenState","isValidPenState",
+            "startStroke","addStrokePoint","finishStroke","penUp","moveTo","lineTo",
+            "quadTo","handwritingRepaint","postInvalidateWithUpdateMode",
+            "invalidateWithUpdateMode","refreshScreen","byPass"
+        };
+        String[] signatures=new String[methods.length];
+        for(int i=0;i<methods.length;i++){
+            String name=methods[i];
+            boolean viewUpdate=name.equals("postInvalidateWithUpdateMode")||
+                name.equals("invalidateWithUpdateMode")||name.equals("refreshScreen");
+            String owner=viewUpdate?"android/view/View":DISPLAY_HELPER.replace('.','/');
+            signatures[i]="L"+owner+";->"+name+"(";
+        }
+        try{
+            boolean accepted=org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions(signatures);
+            compatibility=accepted?"Request accepted":"Request declined";
+        }catch(RuntimeException|LinkageError e){compatibility=e.getClass().getSimpleName();}
+    }
     PenAdapter(WebView web) {
         this.web = web;
         String brand = (Build.MANUFACTURER + " " + Build.BRAND + " " + Build.MODEL).toLowerCase(Locale.ROOT);
         if (brand.contains("onyx") || brand.contains("boox"))
+        {
+            prepareDisplay();
+            try{com.onyx.android.sdk.rx.RxManager.Builder.initAppContext(web.getContext().getApplicationContext());}
+            catch(RuntimeException|LinkageError ignored){}
             web.addJavascriptInterface(this, "BooxInk");
+        }
     }
 
 
@@ -150,11 +188,11 @@ public final class PenAdapter {
                 sdk.setStrokeColor(previewColor);
                 sdk.setLimitRect(limit,new ArrayList<Rect>());
                 sdk.openRawDrawing();
-                sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
+                sdk.setStrokeStyle(this instanceof NativeCanvas && ((NativeCanvas)this).sensitivity>0 ? TouchHelper.STROKE_STYLE_FOUNTAIN : TouchHelper.STROKE_STYLE_PENCIL);
                 sdk.setStrokeWidth(width);
                 sdk.setStrokeColor(previewColor);
                 sdk.setPenUpRefreshTimeMs(delay);
-                sdk.setRawDrawingRenderEnabled(this instanceof NativeCanvas);
+                sdk.setRawDrawingRenderEnabled(false);
                 counts.requests.incrementAndGet();
                 sdk.setRawDrawingEnabled(true);
                 if(direct==this)rapidState=(this instanceof NativeCanvas?"Native canvas":"Direct")+" / input "+sdk.isRawDrawingInputEnabled()+" / "+Math.round(width)+" px";
@@ -172,12 +210,6 @@ public final class PenAdapter {
                 counts.downs.incrementAndGet();
                 requestUnbufferedDispatch(event);
             }
-            if(sdk!=null&&event.getToolType(0)==MotionEvent.TOOL_TYPE_STYLUS){
-                MotionEvent local=MotionEvent.obtain(event);
-                try{sdk.onTouchEvent(local);}
-                catch(RuntimeException|LinkageError e){fallback(e);}
-                finally{local.recycle();}
-            }
             MotionEvent copy=MotionEvent.obtain(event);
             try{copy.offsetLocation(box.left,box.top);web.dispatchTouchEvent(copy);}
             finally{copy.recycle();}
@@ -187,9 +219,51 @@ public final class PenAdapter {
     private static final java.util.concurrent.ExecutorService readerThread=
         java.util.concurrent.Executors.newSingleThreadExecutor();
 
-    // The SDK owns transient ink only. Android samples are the single geometry source.
+    // One geometry source per stroke. Never forward framework events to the SDK.
     private final class NativeCanvas extends Direct {
         final int doc,plane;
+        volatile boolean rawDown;
+        volatile boolean androidStroke;
+        @Override void createReader(){
+            android.graphics.RectF raw=EpdController.mapToRawTouchPoint(this,new android.graphics.RectF(box));
+            android.graphics.Matrix matrix=EpdController.getRawTouchPointToScreenMatrix();
+            if(raw==null||!(raw.width()>0&&raw.height()>0)||matrix==null||!matrix.invert(new android.graphics.Matrix()))
+                throw new IllegalStateException("Invalid BOOX mapping");
+            sdk=TouchHelper.create(this,TouchHelper.FEATURE_ALL_TOUCH_RENDER,new RawInputCallback(){
+                Line line;
+                boolean current(){return direct==NativeCanvas.this&&!closed;}
+                void sample(TouchPoint p){
+                    if(p==null||line==null)return;
+                    float x=(float)p.getX(),y=(float)p.getY();
+                    if(!box.contains((int)x,(int)y))return;
+                    line.add(x,y,Math.max(0,Math.min(1,(float)p.getPressure()/4095f)));
+                }
+                @Override public void onPenActive(TouchPoint p){if(current())counts.activity.incrementAndGet();}
+                @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){
+                    if(!current()||!ready||androidStroke||p==null||!box.contains((int)p.getX(),(int)p.getY()))return;
+                    rawDown=true;removeCallbacks(idle);counts.starts.incrementAndGet();line=new Line();sample(p);
+                }
+                @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p){if(current())sample(p);}
+                @Override public synchronized void onEndRawDrawing(boolean b,TouchPoint p){
+                    if(line==null)return;
+                    sample(p);Line done=line;line=null;rawDown=false;
+                    if(!current()||done.segments.isEmpty())return;
+                    counts.ends.incrementAndGet();
+                    web.post(()->{
+                        done.commit();
+                        if(current()){removeCallbacks(idle);postDelayed(idle,delay);}
+                    });
+                }
+                @Override public void onRawDrawingTouchPointListReceived(TouchPointList l){}
+                @Override public void onBeginRawErasing(boolean b,TouchPoint p){}
+                @Override public void onEndRawErasing(boolean b,TouchPoint p){}
+                @Override public void onRawErasingTouchPointMoveReceived(TouchPoint p){}
+                @Override public void onRawErasingTouchPointListReceived(TouchPointList l){}
+                @Override public void onPenUpRefresh(android.graphics.RectF r){
+                    if(current()){counts.refreshes.incrementAndGet();removeCallbacks(idle);postDelayed(idle,delay);}
+                }
+            },false);
+        }
         final float sensitivity,floor;
         volatile boolean ready,closed;
         boolean opening,wasSplit;
@@ -221,7 +295,7 @@ public final class PenAdapter {
         final ArrayList<Line> pending=new ArrayList<>();
         Line live;
         final Runnable idle=()->{
-            if(direct!=this||live!=null)return;
+            if(direct!=this||live!=null||rawDown)return;
             try{
                 com.onyx.android.sdk.api.device.epd.EpdController.invalidate(this,
                     com.onyx.android.sdk.api.device.epd.UpdateMode.GU);
@@ -234,7 +308,7 @@ public final class PenAdapter {
         @Override void configure(){
             if(incremental||closed||direct!=this||getWidth()<1||getHeight()<1)return;
             try{
-                if(ready){sdk.setStrokeWidth(width);sdk.setStrokeColor(previewColor);sdk.setPenUpRefreshTimeMs(delay);return;}
+                if(ready){if(rawDown)return;sdk.setStrokeWidth(width);sdk.setStrokeColor(previewColor);sdk.setPenUpRefreshTimeMs(delay);return;}
                 if(opening)return;
                 opening=true;
                 createReader();
@@ -242,6 +316,9 @@ public final class PenAdapter {
                     if(closed||direct!=this)return;
                     try{
                         setupReader(new Rect(box));
+                        if(!sdk.isRawDrawingInputEnabled()||!sdk.isRawDrawingRenderEnabled())
+                            throw new IllegalStateException("Onyx renderer unavailable");
+                        if(direct==this)rapidState="Onyx raw / "+(sensitivity>0?"Fountain":"Pencil")+" / "+Math.round(width)+" px";
                         post(()->{if(!closed&&direct==this){ready=true;configure();}});
                     }catch(RuntimeException|LinkageError e){web.post(()->{if(direct==this)fallback(e);});}
                 });
@@ -299,7 +376,7 @@ public final class PenAdapter {
             }
         }
         @Override protected void onDraw(Canvas c){
-            if(buffer!=null)return;
+            if(buffer!=null||ready)return;
             c.clipRect(box);
             for(Line line:pending)for(Segment s:line.segments)s.draw(c,paint);
             if(live!=null&&(!ready||live.stats.starts.get()==live.before))
@@ -310,18 +387,19 @@ public final class PenAdapter {
             if(action==MotionEvent.ACTION_DOWN){
                 if(e.getToolType(0)!=MotionEvent.TOOL_TYPE_STYLUS||!box.contains((int)e.getX(),(int)e.getY()))return false;
                 removeCallbacks(idle);
-                live=new Line();live.stats.downs.incrementAndGet();
+                counts.downs.incrementAndGet();
+                if(ready)return true;
+                androidStroke=true;live=new Line();
                 requestUnbufferedDispatch(e);
             }
-            if(live==null)return false;
-            if(ready)try{sdk.onTouchEvent(e);}catch(RuntimeException|LinkageError ex){fallback(ex);}
+            if(live==null)return true;
             if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP){
                 for(int i=0;i<e.getHistorySize();i++)live.add(e.getHistoricalX(i),e.getHistoricalY(i),e.getHistoricalPressure(i));
                 live.add(e.getX(),e.getY(),e.getPressure());
                 renderNew();
             }
             if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
-                Line done=live;live=null;
+                Line done=live;live=null;androidStroke=false;
                 if(action==MotionEvent.ACTION_UP&&!done.segments.isEmpty())done.commit();
                 if(action==MotionEvent.ACTION_CANCEL&&buffer!=null){
                     buffer.clear();
@@ -337,19 +415,19 @@ public final class PenAdapter {
     private volatile String rapidState="Off";
     private static final class RapidCounts {
         final AtomicInteger commits=new AtomicInteger(),rejected=new AtomicInteger(),activity=new AtomicInteger(),requests=new AtomicInteger(),
-            starts=new AtomicInteger(),refreshes=new AtomicInteger(),downs=new AtomicInteger();
+            starts=new AtomicInteger(),ends=new AtomicInteger(),refreshes=new AtomicInteger(),downs=new AtomicInteger();
     }
     private volatile RapidCounts counts=new RapidCounts();
     @JavascriptInterface public void resetRapidStats(){counts=new RapidCounts();}
     @JavascriptInterface public String rapidStats(){
         RapidCounts c=counts;
         return rapidState+" / Pen active "+c.activity+" / Enable requests "+c.requests+
-            " / Raw starts "+c.starts+" / SDK refresh "+c.refreshes+" / Android downs "+c.downs+" / Native commits "+c.commits+" / Rejected "+c.rejected;
+            " / Raw starts "+c.starts+" / Raw ends "+c.ends+" / SDK refresh "+c.refreshes+" / Android downs "+c.downs+" / Native commits "+c.commits+" / Rejected "+c.rejected;
     }
     @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay,boolean overlay,boolean nativeInk,boolean incremental,int doc,int plane,double strength,double minimum){
         web.post(()->{
             Rect box=new Rect(l,t,r,b);
-            if(helper!=null||!web.isShown()||!web.hasWindowFocus()||
+            if(l>=r||t>=b||helper!=null||!web.isShown()||!web.hasWindowFocus()||
                !(web.getParent() instanceof android.widget.FrameLayout)||
                !box.intersect(0,0,web.getWidth(),web.getHeight())||!Double.isFinite(width)){
                 stopRapid();return;
