@@ -1,6 +1,8 @@
 package app.folio.sketch;
 
 import android.graphics.Canvas;
+import com.onyx.android.sdk.api.device.epd.EpdController;
+import com.onyx.android.sdk.api.device.epd.UpdateMode;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -191,6 +193,30 @@ public final class PenAdapter {
         final float sensitivity,floor;
         volatile boolean ready,closed;
         boolean opening,wasSplit;
+        boolean incremental;
+        Front buffer;
+        void attachBuffer(ViewGroup parent){
+            if(Build.VERSION.SDK_INT>=33&&web.isHardwareAccelerated()){
+                try{
+                    buffer=new Front(parent);
+                    buffer.clip=new Rect(box);
+                }catch(RuntimeException|LinkageError ignored){buffer=null;}
+            }
+            rapidState=buffer==null?"Canvas fallback":"Front buffer";
+            try{
+                EpdController.setViewDefaultUpdateMode(buffer==null?this:buffer.layer,UpdateMode.GU_FAST);
+                rapidState+=" / GU_FAST requested";
+            }catch(RuntimeException|LinkageError ignored){rapidState+=" / default refresh";}
+        }
+        void retire(){
+            if(buffer==null){invalidate();return;}
+            if(live==null&&pending.isEmpty())buffer.clear();
+        }
+        void renderNew(){
+            if(buffer==null||live==null||live.sent==live.segments.size())return;
+            while(live.sent<live.segments.size())buffer.queue.add(live.segments.get(live.sent++));
+            buffer.layer.renderFrontBufferedLayer();
+        }
         final Paint paint=penPaint();
         final ArrayList<Line> pending=new ArrayList<>();
         Line live;
@@ -206,7 +232,7 @@ public final class PenAdapter {
             this.doc=doc;this.plane=plane;sensitivity=(float)strength;floor=(float)minimum;
         }
         @Override void configure(){
-            if(closed||direct!=this||getWidth()<1||getHeight()<1)return;
+            if(incremental||closed||direct!=this||getWidth()<1||getHeight()<1)return;
             try{
                 if(ready){sdk.setStrokeWidth(width);sdk.setStrokeColor(previewColor);sdk.setPenUpRefreshTimeMs(delay);return;}
                 if(opening)return;
@@ -225,6 +251,12 @@ public final class PenAdapter {
             removeCallbacks(idle);
             if(closed)return;
             closed=true;ready=false;
+            if(incremental){
+                try{EpdController.resetViewUpdateMode(buffer==null?this:buffer.layer);}
+                catch(RuntimeException|LinkageError ignored){}
+                if(buffer!=null){buffer.detach();buffer=null;}
+                return;
+            }
             readerThread.execute(()->super.release());
         }
         final class Line {
@@ -232,7 +264,7 @@ public final class PenAdapter {
             final int before=stats.starts.get(),color=previewColor;
             final float base=width;
             final ArrayList<Segment> segments=new ArrayList<>();
-            final StringBuilder samples=new StringBuilder("[");
+            int sent;
             float x,y,f=1;
             void add(float a,float b,float p){
                 a=Math.max(box.left,Math.min(box.right-1,a));
@@ -245,21 +277,29 @@ public final class PenAdapter {
                 f=!first&&next<f?.86f*f+.14f*next:next;
                 segments.add(new Segment(first?a:x,first?b:y,a,b,base*f,color));
                 x=a;y=b;
-                if(!first)samples.append(',');
-                samples.append('[').append(a).append(',').append(b).append(',').append(p).append(']');
+                pressures.add(p);
             }
+            final ArrayList<Float> pressures=new ArrayList<>();
             void commit(){
+                StringBuilder samples=new StringBuilder("[");
+                for(int i=0;i<segments.size();i++){
+                    Segment seg=segments.get(i);
+                    if(i>0)samples.append(',');
+                    samples.append('[').append(seg.x2).append(',').append(seg.y2)
+                        .append(',').append(pressures.get(i)).append(']');
+                }
                 pending.add(this);
                 web.evaluateJavascript("nativeStroke("+doc+","+plane+","+samples.append(']')+")",result->{
                     if("true".equals(result))stats.commits.incrementAndGet();
                     else stats.rejected.incrementAndGet();
                     web.postVisualStateCallback(0,new WebView.VisualStateCallback(){
-                        @Override public void onComplete(long id){pending.remove(Line.this);invalidate();}
+                        @Override public void onComplete(long id){pending.remove(Line.this);if(!closed||direct==NativeCanvas.this)retire();}
                     });
                 });
             }
         }
         @Override protected void onDraw(Canvas c){
+            if(buffer!=null)return;
             c.clipRect(box);
             for(Line line:pending)for(Segment s:line.segments)s.draw(c,paint);
             if(live!=null&&(!ready||live.stats.starts.get()==live.before))
@@ -278,13 +318,19 @@ public final class PenAdapter {
             if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP){
                 for(int i=0;i<e.getHistorySize();i++)live.add(e.getHistoricalX(i),e.getHistoricalY(i),e.getHistoricalPressure(i));
                 live.add(e.getX(),e.getY(),e.getPressure());
+                renderNew();
             }
             if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
                 Line done=live;live=null;
                 if(action==MotionEvent.ACTION_UP&&!done.segments.isEmpty())done.commit();
+                if(action==MotionEvent.ACTION_CANCEL&&buffer!=null){
+                    buffer.clear();
+                    for(Line line:pending)buffer.queue.addAll(line.segments);
+                    if(!pending.isEmpty())buffer.layer.renderFrontBufferedLayer();
+                }
                 postDelayed(idle,delay);
             }
-            if(live==null||!ready||live.stats.starts.get()==live.before)invalidate();
+            if(buffer==null&&(live==null||!ready||live.stats.starts.get()==live.before))invalidate();
             return true;
         }
     }
@@ -300,7 +346,7 @@ public final class PenAdapter {
         return rapidState+" / Pen active "+c.activity+" / Enable requests "+c.requests+
             " / Raw starts "+c.starts+" / SDK refresh "+c.refreshes+" / Android downs "+c.downs+" / Native commits "+c.commits+" / Rejected "+c.rejected;
     }
-    @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay,boolean overlay,boolean nativeInk,int doc,int plane,double strength,double minimum){
+    @JavascriptInterface public void rapidBounds(int l,int t,int r,int b,double width,int delay,boolean overlay,boolean nativeInk,boolean incremental,int doc,int plane,double strength,double minimum){
         web.post(()->{
             Rect box=new Rect(l,t,r,b);
             if(helper!=null||!web.isShown()||!web.hasWindowFocus()||
@@ -313,7 +359,7 @@ public final class PenAdapter {
             if(!overlay&&direct!=null&&direct.box.equals(box)&&nativeInk==(direct instanceof NativeCanvas)){
                 if(nativeInk){
                     NativeCanvas view=(NativeCanvas)direct;
-                    if(view.doc!=doc||view.plane!=plane||view.sensitivity!=(float)strength||view.floor!=(float)minimum)stopRapid();
+                    if(view.incremental!=incremental||view.doc!=doc||view.plane!=plane||view.sensitivity!=(float)strength||view.floor!=(float)minimum)stopRapid();
                 }
             }
             if(!overlay&&direct!=null&&direct.box.equals(box)&&nativeInk==(direct instanceof NativeCanvas)){
@@ -331,6 +377,8 @@ public final class PenAdapter {
                     ViewGroup parent=(ViewGroup)web.getParent();
                     ((NativeCanvas)direct).wasSplit=parent.isMotionEventSplittingEnabled();
                     parent.setMotionEventSplittingEnabled(false);
+                    ((NativeCanvas)direct).incremental=incremental;
+                    if(incremental)((NativeCanvas)direct).attachBuffer(parent);
                     parent.addView(direct,new android.widget.FrameLayout.LayoutParams(-1,-1));
                     return;
                 }
@@ -583,6 +631,7 @@ public final class PenAdapter {
         final LowLatencyCanvasView layer;
         final ConcurrentLinkedQueue<Segment> queue=new ConcurrentLinkedQueue<>();
         final Paint paint=penPaint();
+        volatile Rect clip;
         Front(ViewGroup parent){
             this.parent=parent;
             layer=new LowLatencyCanvasView(parent.getContext());
@@ -592,8 +641,11 @@ public final class PenAdapter {
             parent.addView(layer,new ViewGroup.LayoutParams(-1,-1));
         }
         @Override public void onDrawFrontBufferedLayer(Canvas c,int w,int h){
+            int save=c.save();
+            if(clip!=null)c.clipRect(clip);
             Segment segment;
             while((segment=queue.poll())!=null)segment.draw(c,paint);
+            c.restoreToCount(save);
         }
         @Override public void onRedrawRequested(Canvas c,int w,int h){
             // Permanent strokes are already in the WebView underneath.
