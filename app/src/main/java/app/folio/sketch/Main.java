@@ -133,8 +133,32 @@ public class Main extends Activity {
     }
     final int[] colors={Color.BLACK,0xffb42020,0xff1548a0};
     final int[] widths={6,16,32};
-    int brush;
-    boolean menu,defaultRegion,redetect,forwardCopies;
+    int brush,mode;
+    final String[] modes={"Fixed","Fountain","Dynamic"};
+    int low=30,high=100,gamma=100,smooth=45;
+    boolean guard=true;
+    SeekBar slider(LinearLayout box,String name,int min,int max,int value){
+        TextView label=new TextView(this);label.setTextColor(Color.BLACK);
+        SeekBar bar=new SeekBar(this);bar.setMin(min);bar.setMax(max);bar.setProgress(value);
+        label.setText(name+"  "+value+"%");
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int p,boolean user){label.setText(name+"  "+p+"%");}
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+        });
+        box.addView(label);box.addView(bar);return bar;
+    }
+    static final class Curve {
+        float filtered=-1;
+        float next(float raw,int base,int min,int max,int exponent,int smoothing,boolean protect){
+            float p=Float.isFinite(raw)?Math.min(1,Math.max(0,raw/4095f)):0;
+            if(filtered<0)filtered=p;
+            else if(!protect||p>0.025f)
+                filtered+=(p-filtered)*(1-smoothing/100f);
+            return Math.max(1,base*(min+(max-min)*(float)Math.pow(filtered,exponent/100.0))/100f);
+        }
+    }
+    boolean menu,defaultRegion,redetect;
     static String issue(Throwable e){
         Throwable root=e.getCause()==null?e:e.getCause();
         String detail=root.getMessage();
@@ -199,7 +223,7 @@ public class Main extends Activity {
         TextView info=new TextView(this);
         info.setTextSize(16);info.setTextColor(Color.BLACK);
         info.setText((previous==null?previousExit():previous.report()+"\n\n")+
-            "BOOX display compatibility: "+compatibility+"\nSelect a brush to start a fresh page. Wait for ONYX TEST or ANDROID FALLBACK. Draw 10 lines and watch for ink before lifting. Tap the top bar with a finger for results, or use Back.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
+            "BOOX display compatibility: "+compatibility+"\nSelect a brush to start a fresh page. Wait for ONYX TEST or ANDROID FALLBACK. Draw light to heavy to light. Compare before and after lift. Tap Results with a finger, or use Back.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
         controls.addView(info);
         if(previous==null){
             TextView trace=new TextView(this);
@@ -208,28 +232,29 @@ public class Main extends Activity {
             controls.addView(trace);
             loadCrash(trace);
         }
-        CheckBox region=new CheckBox(this);
-        region.setText("Use SDK default area (skip setLimitRect)");
-        region.setChecked(defaultRegion);
-        controls.addView(region);
-        CheckBox retry=new CheckBox(this);
-        retry.setText("Repeat SDK device detection before opening pen");
-        retry.setChecked(redetect);
-        controls.addView(retry);
-        CheckBox copies=new CheckBox(this);
-        copies.setText("Forward copied pen events (only if raw ink fails)");
-        copies.setChecked(forwardCopies);
-        controls.addView(copies);
+        RadioGroup group=new RadioGroup(this);group.setOrientation(LinearLayout.HORIZONTAL);
+        for(int i=0;i<3;i++){
+            RadioButton b=new RadioButton(this);b.setId(100+i);b.setText(modes[i]);group.addView(b);
+        }
+        group.check(100+mode);controls.addView(group);
+        TextView tip=new TextView(this);
+        tip.setText("Fountain tests SDK pressure. Dynamic sends live widths. Sliders tune both finished pressure strokes and Dynamic preview. Use a finger on the top bar to switch pens without clearing.");
+        controls.addView(tip);
+        SeekBar lo=slider(controls,"Minimum",5,100,low),hi=slider(controls,"Maximum",10,150,high);
+        SeekBar power=slider(controls,"Curve (100 = linear)",30,250,gamma),filter=slider(controls,"Smoothing",0,95,smooth);
+        CheckBox protect=new CheckBox(this);protect.setText("Hold width near lift");protect.setChecked(guard);controls.addView(protect);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 8.1":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 9":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
             int index=i;
             Button button=new Button(this);button.setText(labels[i]);
             button.setOnClickListener(v->{
-                forwardCopies=copies.isChecked();redetect=retry.isChecked();defaultRegion=region.isChecked();brush=index;dialog.dismiss();menu=false;
+                mode=group.getCheckedRadioButtonId()-100;
+                low=lo.getProgress();high=Math.max(low,hi.getProgress());gamma=power.getProgress();smooth=filter.getProgress();guard=protect.isChecked();
+                brush=index;dialog.dismiss();menu=false;
                 paper.post(()->start());
             });
             controls.addView(button);
@@ -268,7 +293,7 @@ public class Main extends Activity {
         Session old=session;session=null;
         if(old==null||worker.isShutdown())return;
         old.ready=false;
-        paper.removeCallbacks(old.repaint);
+        paper.removeCallbacks(old.repaint);paper.removeCallbacks(old.push);
         worker.execute(()->{
             if(old.sdk==null)return;
             try{old.sdk.setRawDrawingEnabled(false);}catch(RuntimeException|LinkageError ignored){}
@@ -300,7 +325,14 @@ public class Main extends Activity {
             if(s==null)return;
             c.drawBitmap(bitmap,0,0,null);
             text.setColor(s.color);
-            c.drawText(s.ready?(s.software?"ANDROID FALLBACK":"ONYX TEST")+"   /   Tap here for results":"Preparing pen...",24,text.getTextSize()*2,text);
+            float cell=getWidth()/4f;
+            text.setTextSize(Math.min(16*getResources().getDisplayMetrics().scaledDensity,cell/10));
+            for(int i=0;i<4;i++){
+                text.setColor(i==0?Color.BLACK:colors[i-1]);
+                String name=i==0?(s.ready?(s.software?"Android":modes[mode])+" / Results":"Opening"):
+                    (i-1==brush?"[ ":"")+new String[]{"Black 6","Red 16","Blue 32"}[i-1]+(i-1==brush?" ]":"");
+                c.drawText(name,cell*i+10,text.getTextSize()*2,text);
+            }
         }
         @Override public boolean onTouchEvent(MotionEvent event){
             Session s=session;
@@ -312,7 +344,11 @@ public class Main extends Activity {
                 if(action==MotionEvent.ACTION_DOWN)resultTap=event.getY()<bar;
                 if(event.getPointerCount()>1||event.getY()>=bar||s.inStroke)resultTap=false;
                 if(resultTap&&action==MotionEvent.ACTION_UP&&event.getEventTime()-event.getDownTime()<450)
-                    post(()->{if(session==s&&!s.inStroke)options(s);});
+                    {
+                    resultTap=false;
+                    int slot=Math.min(3,Math.max(0,(int)(event.getX()*4/getWidth())));
+                    post(()->{if(session==s&&!s.inStroke){if(slot==0)options(s);else s.change(slot-1);}});
+                }
                 return true;
             }
             if(!s.ready)return true;
@@ -325,13 +361,6 @@ public class Main extends Activity {
                 invalidate();
                 return true;
             }
-            // Raw reader runs independently. Never lend a framework-owned event to AppTouchRender.
-            if(s.copyEvents && event.getPointerCount()==1 &&
-                    (type==MotionEvent.TOOL_TYPE_STYLUS||type==MotionEvent.TOOL_TYPE_ERASER)){
-                // SDK may read the copy asynchronously. Do not recycle it on return.
-                try{s.sdk.onTouchEvent(MotionEvent.obtain(event));}
-                catch(RuntimeException|LinkageError e){s.fail(e);}
-            }
             return true;
         }
     }
@@ -340,7 +369,32 @@ public class Main extends Activity {
         Sample(TouchPoint point){x=(float)point.getX();y=(float)point.getY();p=(float)point.getPressure();}
     }
     final class Session extends RawInputCallback {
-        final int color=colors[brush],width=widths[brush];
+        volatile int color=colors[brush],width=widths[brush];
+        final Curve live=new Curve();
+        volatile int updates,changes,errors;
+        volatile float wanted;
+        float applied;
+        volatile boolean pending;
+        final Runnable push=()->{
+            pending=false;
+            if(session!=this||!this.ready||this.software)return;
+            float w=wanted;
+            if(Math.abs(w-applied)<0.4f)return;
+            try{this.sdk.setStrokeWidth(w);applied=w;updates++;}
+            catch(RuntimeException|LinkageError e){errors++;}
+        };
+        void change(int index){
+            if(!ready||inStroke)return;
+            int w=widths[index],c=colors[index];
+            paper.removeCallbacks(push);pending=false;
+            try{
+                if(!software){sdk.setStrokeWidth(w);sdk.setStrokeColor(c);}
+                applied=w;width=w;color=c;brush=index;changes++;paper.invalidate();
+            }catch(RuntimeException|LinkageError e){errors++;}
+        }
+        float compute(Curve curve,float pressure,int base){
+            return curve.next(pressure,base,low,high,gamma,smooth,guard);
+        }
         final Rect area=new Rect(0,0,paper.getWidth(),paper.getHeight());
         TouchHelper sdk;
         volatile boolean ready;
@@ -381,7 +435,7 @@ public class Main extends Activity {
         int active,starts,ends,moves,lists,points,eraseStarts,eraseEnds,eraseMoves,eraseLists,refresh,painted;
         int down,up,motion;
         float androidPeak,peak;
-        final boolean skip=defaultRegion,copyEvents=forwardCopies;
+        final boolean skip=defaultRegion;
         volatile String mapping="pending";
         int positive,zero,inside;
         float minX=Float.POSITIVE_INFINITY,minY=minX,maxX=Float.NEGATIVE_INFINITY,maxY=maxX;
@@ -469,7 +523,7 @@ public class Main extends Activity {
                 if(!skip)sdk.setLimitRect(area,new ArrayList<Rect>());
                 step="Open raw";
                 sdk.openRawDrawing();
-                sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
+                sdk.setStrokeStyle(mode==1?TouchHelper.STROKE_STYLE_FOUNTAIN:TouchHelper.STROKE_STYLE_PENCIL);
                 sdk.setStrokeWidth(width);
                 sdk.setStrokeColor(color);
                 sdk.setRawDrawingRenderEnabled(false);
@@ -489,6 +543,10 @@ public class Main extends Activity {
         void add(ArrayList<Sample> dest,TouchPoint p){
             if(session!=this||!inStroke||p==null)return;
             Sample q=new Sample(p);
+            if(mode==2&&dest==stream&&!erasing&&q.p>0){
+                wanted=compute(live,q.p,width);
+                if(!pending){pending=true;paper.postDelayed(push,8);}
+            }
             if(!Float.isFinite(q.x)||!Float.isFinite(q.y))return;
             if(dest.size()>=LIMIT){
                 for(int i=1;i<LIMIT/2;i++)dest.set(i,dest.get(i*2));
@@ -497,7 +555,7 @@ public class Main extends Activity {
             }
             dest.add(q);peak=Math.max(peak,q.p);
         }
-        void begin(TouchPoint p){if(session!=this)return;inStroke=true;stream.clear();batch.clear();add(stream,p);}
+        boolean erasing; void begin(TouchPoint p,boolean erase){if(session!=this)return;erasing=erase;live.filtered=-1;inStroke=true;stream.clear();batch.clear();add(stream,p);}
         void receive(TouchPointList l){
             if(session!=this||!inStroke||l==null)return;
             try{
@@ -520,15 +578,23 @@ public class Main extends Activity {
             inStroke=false;
             ArrayList<Sample> path=new ArrayList<>(batch.size()>=2&&batch.size()>=stream.size()-2?batch:stream);
             stream.clear();batch.clear();
+            if(mode==2&&!erase){
+                wanted=compute(new Curve(),2048,width);
+                if(!pending){pending=true;paper.post(push);}
+            }
             if(path.isEmpty())return;
+            final int color=this.color,width=this.width;
             paper.post(()->{
                 if(session!=this)return;
                 Canvas c=new Canvas(paper.bitmap);
                 Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
                 pen.setColor(erase?Color.WHITE:color);pen.setStrokeCap(Paint.Cap.ROUND);
                 pen.setStrokeWidth(erase?width*3:width);
-                Sample prev=path.get(0);c.drawPoint(prev.x,prev.y,pen);
-                for(Sample q:path){c.drawLine(prev.x,prev.y,q.x,q.y,pen);prev=q;}
+                Curve finalCurve=new Curve();
+                Sample prev=path.get(0);
+                if(!erase&&mode!=0)pen.setStrokeWidth(compute(finalCurve,prev.p,width));
+                c.drawPoint(prev.x,prev.y,pen);
+                for(int j=1;j<path.size();j++){Sample q=path.get(j);if(!erase&&mode!=0)pen.setStrokeWidth(compute(finalCurve,q.p,width));c.drawLine(prev.x,prev.y,q.x,q.y,pen);prev=q;}
                 painted++;paper.invalidate();
             });
         }
@@ -540,11 +606,11 @@ public class Main extends Activity {
                     minX=Math.min(minX,activeX);maxX=Math.max(maxX,activeX);
                     minY=Math.min(minY,activeY);maxY=Math.max(maxY,activeY);
                 }}}
-        @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){starts++;begin(p);}
+        @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){starts++;begin(p,false);}
         @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p){moves++;add(stream,p);}
         @Override public synchronized void onRawDrawingTouchPointListReceived(TouchPointList l){lists++;receive(l);}
         @Override public synchronized void onEndRawDrawing(boolean b,TouchPoint p){ends++;finishLine(p,false);}
-        @Override public synchronized void onBeginRawErasing(boolean b,TouchPoint p){eraseStarts++;begin(p);}
+        @Override public synchronized void onBeginRawErasing(boolean b,TouchPoint p){eraseStarts++;begin(p,true);}
         @Override public synchronized void onRawErasingTouchPointMoveReceived(TouchPoint p){eraseMoves++;add(stream,p);}
         @Override public synchronized void onRawErasingTouchPointListReceived(TouchPointList l){eraseLists++;receive(l);}
         @Override public synchronized void onEndRawErasing(boolean b,TouchPoint p){eraseEnds++;finishLine(p,true);}
@@ -559,7 +625,7 @@ public class Main extends Activity {
             catch(RuntimeException|LinkageError e){paper.invalidate();}
         };
         synchronized String report(){
-            return "Lab 8.1 / "+(copyEvents?"Copied events":"Raw only")+" / context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 9 / "+modes[mode]+" / width calls "+updates+" / switches "+changes+" / errors "+errors+"\nRaw only"+" / context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
                 "\nSDM helper matrix: "+matrixApi+"\nSDM helper map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
