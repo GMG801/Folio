@@ -1152,7 +1152,7 @@ Curve:btn('Smooth freehand',"choose('Curve')")+btn('Spline',"choose('Spline')")+
 Shapes:'<div id=shapeGrid>'+shapes.map(n=>btn(n==='Triangle'?'Equilateral':n==='Semicircle'?'Drag semicircle':n,"choose('"+n+"')")).join('')+'</div><label>Polygon sides<select onchange="sides=+this.value">'+range(10).map(i=>'<option '+(sides===i+3?'selected':'')+'>'+(i+3)+'</option>').join('')+'</select></label><p>Drag between opposite corners for rectangles, squares and ellipses. Drag from center to edge for circles, equilateral triangles and polygons. Right triangle · Tap the 90° corner, the end of the base, then the height along the dashed guide. For a 3-point triangle, tap each corner. For a semicircle, draw its diameter. Reverse direction to flip the arc.</p>',
 Palette:'<div id=colors>'+colors.map((v,i)=>'<button aria-label="'+v+'" class="'+(i===slot?'on':'')+'" onclick="pick('+i+')"><span class=chip style="background:'+v+'"></span></button>').join('')+'</div><p>Tap a swatch to draw. Change the active swatch below.</p><label><strong id=hex>'+ink+'</strong><input type=color value="'+ink+'" oninput="recolor(this.value)"></label>'+btn('Done','hide()'),
 Scale:'<p>Display units</p>'+Object.keys(factors).map(u=>btn((units===u?'✓ ':'')+u,"units='"+u+"';prefs();draw();panel('Scale')")).join('')+'<p>Grid spacing is '+measure(10)+'. The scale bar measures distances parallel to the screen. Use Normal for a true-scale view of the plane.</p>',
-Ink:fwSettings()+(window.BooxInk?btn(booxWanted?'Stop BOOX pen':'Start BOOX pen',booxWanted?'leaveBoox();hide()':'startBoox()')+booxInfo()+'<p>Use solid Pen in the center. Android uses the low-latency preview on supported devices. Turn it off if ink flickers or disappears. Counts can overlap.</p>':'')+'<label>Fast pen (Android)<input type=checkbox '+(fastStylus?'checked':'')+' onchange="fastStylus=this.checked;fastInput();prefs()"></label><p>With E-ink mode on, request unbuffered pen input and hide the length readout while writing. Turn off if strokes become jittery.</p><label>Stylus draws · Fingers navigate<input type=checkbox '+(stylus?'checked':'')+' onchange="stylus=this.checked;prefs()"></label><p>One finger orbits. Two fingers pan and pinch to zoom. Turn off to draw with touch.</p>'+slider('Width','brushSize',brushSize,24,1)+slider('Pressure','pressure',pressure,100)+'<label>Min. width <output id=minLabel>'+minWidth+'%</output><input type=range min=10 max=100 value="'+minWidth+'" oninput="minWidth=+this.value;document.querySelector(&quot;#minLabel&quot;).value=minWidth+&quot;%&quot;;prefs()"></label>'+'<label>Color<input type=color value="'+ink+'" oninput="recolor(this.value)"></label>'+['Solid','Dash','Dots'].map(n=>btn((pattern===n?'✓ ':'')+n,"pattern='"+n+"';panel('Ink')")).join('')+'<label>Even spacing on screen<input type=checkbox '+(screenPattern?'checked':'')+' onchange="screenPattern=this.checked;prefs();draw()"></label><label>Pressure on dashes and dots<input type=checkbox '+(patternPressure?'checked':'')+' onchange="patternPressure=this.checked;prefs();draw()"></label><p>For patterned pen strokes, screen spacing adjusts as you orbit. Turn it off to keep marks fixed in 3D. Solid ink always uses the pressure slider.</p><p>Curve smooths a freehand gesture. Mirror reflects across the active plane’s vertical axis.</p>',
+Ink:fwSettings()+(window.BooxInk&&!rapidOn?btn(booxWanted?'Stop BOOX pen':'Start BOOX pen',booxWanted?'leaveBoox();hide()':'startBoox()')+booxInfo()+'<p>Use solid Pen in the center. Android uses the low-latency preview on supported devices. Turn it off if ink flickers or disappears. Counts can overlap.</p>':'')+'<label>Fast pen (Android)<input type=checkbox '+(fastStylus?'checked':'')+' onchange="fastStylus=this.checked;fastInput();prefs()"></label><p>With E-ink mode on, request unbuffered pen input and hide the length readout while writing. Turn off if strokes become jittery.</p><label>Stylus draws · Fingers navigate<input type=checkbox '+(stylus?'checked':'')+' onchange="stylus=this.checked;prefs()"></label><p>One finger orbits. Two fingers pan and pinch to zoom. Turn off to draw with touch.</p>'+slider('Width','brushSize',brushSize,24,1)+slider('Pressure','pressure',pressure,100)+'<label>Min. width <output id=minLabel>'+minWidth+'%</output><input type=range min=10 max=100 value="'+minWidth+'" oninput="minWidth=+this.value;document.querySelector(&quot;#minLabel&quot;).value=minWidth+&quot;%&quot;;prefs()"></label>'+'<label>Color<input type=color value="'+ink+'" oninput="recolor(this.value)"></label>'+['Solid','Dash','Dots'].map(n=>btn((pattern===n?'✓ ':'')+n,"pattern='"+n+"';panel('Ink')")).join('')+'<label>Even spacing on screen<input type=checkbox '+(screenPattern?'checked':'')+' onchange="screenPattern=this.checked;prefs();draw()"></label><label>Pressure on dashes and dots<input type=checkbox '+(patternPressure?'checked':'')+' onchange="patternPressure=this.checked;prefs();draw()"></label><p>For patterned pen strokes, screen spacing adjusts as you orbit. Turn it off to keep marks fixed in 3D. Solid ink always uses the pressure slider.</p><p>Curve smooths a freehand gesture. Mirror reflects across the active plane’s vertical axis.</p>',
 Planes:'<label>Names on canvas<input type=checkbox '+(planeLabels?'checked':'')+' onchange="planeLabels=this.checked;prefs();draw()"></label><p>Tap a plane to face it.</p>'+D.planes.map((p,i)=>'<div class=planeRow>'+btn((i===D.i?'✓ ':'')+escapeName(p[0]),'D.i='+i+';face();save()')+btn('Rename','editName('+i+')')+'</div>').join('')+'<hr>'+btn('Draw plane',"choose('Plane')")+btn('From view','newPlane()')+'<p>Drag a line on the grid. The new plane starts edge-on, extending along your view. Adjust the angle or tap Draw here to start. Camera restores the original angle.</p>'+btn('Offset copy','offsetPlane()')+check('Show grid','grid',grid),
 Scene:'<label>E-ink mode<input type=checkbox '+(eink?'checked':'')+' onchange="eink=this.checked;fastInput();draw()"></label>'+check('Guide grid','grid',grid)+'<p>Turn off E-ink to preview depth lighting, glow and focus.</p>'+slider('Lighting','light',light,100)+slider('Glow','glow',glow,18)+slider('Depth blur','blur',blur,10)+btn('Camera overlay','camera()')+btn('Stop camera','stopCam()')+'<p>Two fingers pan and zoom. Orbit rotates the sketch. Fit returns to the angled view.</p>'+btn('Load camera sketch','example()'),
 Edit:btn('Linear pattern',"startArray(false)")+btn('Circular pattern',"startArray(true)")+'<p>'+selected.size+' strokes selected. Use Select to tap strokes, or tap empty space to clear.</p>'+btn('All',"selected=new Set(D.s);panel('Edit');draw()")+btn('Clear',"selected.clear();panel('Edit');draw()")+btn('Group',"edit('group')")+btn('Ungroup',"edit('ungroup')")+btn('Rotate 15°',"edit('rotate')")+btn('Larger',"edit('up')")+btn('Smaller',"edit('down')")+btn('Delete',"edit('delete')")+'<hr>'+check('Move in depth','depth',depth)+slider('Liquify radius','radius',radius,180,10)+'<p>Liquify affects selected strokes, or all strokes when none are selected.</p>'+btn('Remove last image','checkpoint();D.images.pop();save();draw()'),
@@ -1195,9 +1195,25 @@ let fwOn=localStorage.getItem('folioFirmware')!=='off',fwDelay=Math.min(3000,Mat
 let fwLast='',fwTimer=0,fwPen=null,fwQueued=false,fwDirty=false;
 let fwQuiet=localStorage.getItem('folioQuiet')!=='off',fwRetry=localStorage.getItem('folioRetry')==='on';
 let fwHits=0,fwCommits=0,fwChanges=0,fwRetries=0;
+let rapidOn=false,rapidKey='',lastInkColor='';
+function toggleRapid(on){
+ if(on&&booxWanted)leaveBoox();
+ rapidOn=on;
+ if(on){eink=true;fastStylus=true;fastInput()}
+ fwSync();panel('Ink');draw()
+}
+function rapidSettings(){
+ if(!window.BooxInk?.rapidBounds)return '';
+ const status=window.BooxInk.rapidStats();
+ return '<label>Rapid Ink (experimental)<input type=checkbox '+(rapidOn?'checked':'')+' onchange="toggleRapid(this.checked)"></label>'+
+ '<p>Disable BOOX firmware handwriting for Folio first. Use solid Pen. Close this panel to activate. Android ink stays live. Resets on restart.</p>'+
+ '<p>Last session state / cumulative counts<br>'+status+'</p>'+
+ (rapidOn?'<label>SDK refresh delay <output id="idleMs">'+fwDelay+' ms</output></label><input type=range min=100 max=3000 step=50 value="'+fwDelay+'" oninput="setIdle(this.value)">':'')
+}
 function fwSettings(){
  if(!fwBridge)return '';
- return '<label>BOOX canvas only<input type="checkbox" '+(fwOn?'checked':'')+' onchange="setFirmware(this.checked)"></label>'+
+ if(rapidOn)return rapidSettings();
+ return rapidSettings()+'<label>BOOX canvas only<input type="checkbox" '+(fwOn?'checked':'')+' onchange="setFirmware(this.checked)"></label>'+
  '<p>For MMKV handwriting, use app.folio.sketch.DrawingSurface. Solid Pen only. Start BOOX pen uses a different mode.</p>'+
  '<label>Delay Folio ink until idle<input type="checkbox" '+(fwQuiet?'checked':'')+' onchange="fwQuiet=this.checked;localStorage.folioQuiet=fwQuiet?1:&quot;off&quot;"></label>'+
  '<p>If the BOOX preview fails, ink appears after the delay. Turn this off for live Android ink.</p>'+
@@ -1214,7 +1230,7 @@ function setFirmware(on){
  fwOn=on;localStorage.setItem('folioFirmware',on?'on':'off');fwSync()
 }
 function fwBounds(){
- if(!fwOn||booxWanted||!current||document.hidden||!$('#home').hidden||!$('aside').hidden||
+ if((!fwOn&&!rapidOn)||booxWanted||!current||document.hidden||!$('#home').hidden||!$('aside').hidden||
      tool!=='Pen'||pattern!=='Solid'||draft||arrangement||recording||V.srcObject)return [0,0,0,0];
  const box=q=>$(q).getBoundingClientRect(),r=c.getBoundingClientRect(),d=window.devicePixelRatio||1;
  const left=Math.ceil(Math.max(r.left,box('nav').right+4)*d),
@@ -1225,7 +1241,13 @@ function fwBounds(){
 }
 function fwSync(){
  if(!fwBridge)return;
- const b=fwBounds(),key=b.join(',');
+ const api=window.BooxInk;
+ if(api?.setInkColor&&ink!==lastInkColor){api.setInkColor(ink);lastInkColor=ink}
+ const region=fwBounds(),b=rapidOn?[0,0,0,0]:region,key=b.join(',');
+ const useRapid=rapidOn&&eink&&region[2]>0&&document.hasFocus();
+ const args=useRapid?[...region,brushSize*cameraScale()*(window.devicePixelRatio||1),fwDelay]:[0,0,0,0,1,fwDelay];
+ const next=useRapid?args.join(','):'';
+ if(next!==rapidKey&&api?.rapidBounds){rapidKey=next;api.rapidBounds(...args)}
  if(key!==fwLast){fwBridge.inkBounds(...b);fwLast=key;fwChanges++}
 }
 function fwSchedule(){
@@ -1245,7 +1267,7 @@ function fwInside(e){
 }
 function fwDown(e){
  if(e.target!==c||e.pointerType!=='pen'){fwFinish();return}
- if(!fwOn||booxWanted||tool!=='Pen'||pattern!=='Solid')return;
+ if(rapidOn||!fwOn||booxWanted||tool!=='Pen'||pattern!=='Solid')return;
  if(fwInside(e))fwHits++;
  clearTimeout(fwTimer);fwPen=e.pointerId;fwDirty=true
 }
@@ -1265,6 +1287,8 @@ if(fwBridge){
   fwSync()
  });
  window.addEventListener('resize',fwSchedule);
+ window.addEventListener('blur',fwSync);
+ window.addEventListener('focus',()=>{rapidKey='';fwSchedule()});
  new ResizeObserver(fwSchedule).observe(c);
  new MutationObserver(fwSchedule).observe(document.body,{subtree:true,attributes:true,attributeFilter:['hidden']});
 }
