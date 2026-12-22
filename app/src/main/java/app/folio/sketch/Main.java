@@ -23,9 +23,12 @@ public class Main extends Activity {
     final int[] colors={Color.BLACK,0xffb42020,0xff1548a0};
     final int[] widths={6,16,32};
     int brush;
-    boolean menu;
+    boolean menu,defaultRegion;
+    String contextState="OK";
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        try{com.onyx.android.sdk.rx.RxManager.Builder.initAppContext(getApplicationContext());}
+        catch(RuntimeException|LinkageError e){contextState=e.getClass().getSimpleName();}
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         paper=new Paper();
         setContentView(paper);
@@ -43,14 +46,20 @@ public class Main extends Activity {
         info.setText((previous==null?"":previous.report()+"\n\n")+
             "Select a brush to start a fresh page. Wait for READY. Draw 10 lines and watch for ink before lifting. Tap once with a finger for results.\n\nOnly Onyx can preview ink. Pages are temporary.");
         controls.addView(info);
+        CheckBox region=new CheckBox(this);
+        region.setText("Use SDK default area (skip setLimitRect)");
+        region.setChecked(defaultRegion);
+        controls.addView(region);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(controls);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab":"Ink results")
-            .setView(controls).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
+            .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
             int index=i;
             Button button=new Button(this);button.setText(labels[i]);
             button.setOnClickListener(v->{
-                brush=index;dialog.dismiss();menu=false;
+                defaultRegion=region.isChecked();brush=index;dialog.dismiss();menu=false;
                 paper.post(()->start());
             });
             controls.addView(button);
@@ -133,7 +142,23 @@ public class Main extends Activity {
         int active,starts,ends,moves,lists,points,eraseStarts,eraseEnds,eraseMoves,eraseLists,refresh,painted;
         int down,up,motion;
         float androidPeak,peak;
+        final boolean skip=defaultRegion;
+        volatile String mapping="pending";
+        int positive,zero,inside;
+        float minX=Float.POSITIVE_INFINITY,minY=minX,maxX=Float.NEGATIVE_INFINITY,maxY=maxX;
         Sample last;
+        String mappingReport(){
+            try{
+                RectF raw=EpdController.mapToRawTouchPoint(paper,new RectF(area));
+                if(raw==null)return "null raw area";
+                String size=Math.round(raw.width())+" x "+Math.round(raw.height());
+                Matrix transform=EpdController.getRawTouchPointToScreenMatrix();
+                if(transform==null)return size+" / no matrix";
+                RectF back=new RectF();
+                transform.mapRect(back,raw);
+                return size+" / back "+Math.round(back.width())+" x "+Math.round(back.height());
+            }catch(RuntimeException|LinkageError e){return e.getClass().getSimpleName();}
+        }
         final ArrayList<Sample> stream=new ArrayList<>(),batch=new ArrayList<>();
         void open(){
             try{
@@ -141,13 +166,14 @@ public class Main extends Activity {
                 sdk.enableFingerTouch(false);
                 sdk.onlyEnableFingerTouch(false);
                 sdk.setStrokeColor(color);
-                sdk.setLimitRect(area,new ArrayList<Rect>());
+                if(!skip)sdk.setLimitRect(area,new ArrayList<Rect>());
                 sdk.openRawDrawing();
                 sdk.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
                 sdk.setStrokeWidth(width);
                 sdk.setStrokeColor(color);
                 sdk.setRawDrawingRenderEnabled(false);
                 sdk.setRawDrawingEnabled(true);
+                mapping=mappingReport();
                 status="Created / input / render   "+sdk.isRawDrawingCreated()+" / "+sdk.isRawDrawingInputEnabled()+" / "+sdk.isRawDrawingRenderEnabled();
                 paper.post(()->{if(session==this){ready=true;paper.invalidate();}});
             }catch(RuntimeException|LinkageError e){fail(e);}
@@ -183,7 +209,14 @@ public class Main extends Activity {
                 painted++;paper.invalidate();
             });
         }
-        @Override public synchronized void onPenActive(TouchPoint p){active++;if(p!=null){last=new Sample(p);peak=Math.max(peak,last.p);}}
+        @Override public synchronized void onPenActive(TouchPoint p){active++;if(p!=null){last=new Sample(p);peak=Math.max(peak,last.p);
+                if(last.p>0){
+                    positive++;
+                    if(last.x==0&&last.y==0)zero++;
+                    if(last.x>0&&last.y>0&&last.x<area.width()&&last.y<area.height())inside++;
+                    minX=Math.min(minX,last.x);maxX=Math.max(maxX,last.x);
+                    minY=Math.min(minY,last.y);maxY=Math.max(maxY,last.y);
+                }}}
         @Override public synchronized void onBeginRawDrawing(boolean b,TouchPoint p){starts++;begin(p);}
         @Override public synchronized void onRawDrawingTouchPointMoveReceived(TouchPoint p){moves++;add(stream,p);}
         @Override public synchronized void onRawDrawingTouchPointListReceived(TouchPointList l){lists++;receive(l);}
@@ -198,7 +231,11 @@ public class Main extends Activity {
                 catch(RuntimeException|LinkageError e){paper.invalidate();}});
         }
         synchronized String report(){
-            return status+"\n"+area.width()+" x "+area.height()+" px   /   "+width+" px brush"+
+            return "Lab 2   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+                "\nRaw area "+mapping+
+                "\nPressure > 0: "+positive+"   at origin "+zero+"   inside "+inside+
+                (positive==0?"":"\nPressed X "+Math.round(minX)+" to "+Math.round(maxX)+"   Y "+Math.round(minY)+" to "+Math.round(maxY))+
+                "\n"+status+"\n"+area.width()+" x "+area.height()+" px   /   "+width+" px brush"+
                 "\nOnyx active "+active+"   /   peak pressure "+peak+
                 "\nLast active XY "+(last==null?"none":Math.round(last.x)+", "+Math.round(last.y))+
                 "\nStarts "+starts+"   moves "+moves+"   ends "+ends+
