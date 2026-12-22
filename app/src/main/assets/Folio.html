@@ -1196,7 +1196,10 @@ let fwOn=localStorage.getItem('folioFirmware')!=='off',fwDelay=Math.min(3000,Mat
 let fwLast='',fwTimer=0,fwPen=null,fwQueued=false,fwDirty=false;
 let fwQuiet=localStorage.getItem('folioQuiet')!=='off',fwRetry=localStorage.getItem('folioRetry')==='on';
 let fwHits=0,fwCommits=0,fwChanges=0,fwRetries=0;
-let rapidOn=false,rapidKey='',lastInkColor='';
+let useWindowInk=false,rapidOn=false,rapidKey='',lastInkColor='';
+function selectInkPath(overlay){
+ useWindowInk=overlay;rapidKey='';panel('Ink');fwSync()
+}
 function toggleRapid(on){
  if(on&&booxWanted)leaveBoox();
  rapidOn=on;
@@ -1212,7 +1215,10 @@ function rapidSettings(){
  if(!window.BooxInk?.rapidBounds)return '';
  const status=window.BooxInk.rapidStats();
  return '<label>Rapid Ink (experimental)<input type=checkbox '+(rapidOn?'checked':'')+' onchange="toggleRapid(this.checked)"></label>'+
- '<p>Disable BOOX firmware handwriting for Folio first. Use solid Pen. Close this panel to activate. Android ink stays live. Resets on restart.</p>'+
+ (rapidOn?'<label>Preview<select onchange="selectInkPath(this.value===&quot;overlay&quot;)"><option value="direct" '+(!useWindowInk?'selected':'')+'>Direct pen</option><option value="overlay" '+(useWindowInk?'selected':'')+'>Window overlay</option></select></label>'+
+ (useWindowInk?'<p>Fixed black, 3 px. Folio removes the overlay when it loses focus. Android downs are unavailable in this mode.</p>'+
+ (window.BooxInk.overlayAllowed()?'':'<button onclick="window.BooxInk.overlaySettings()">Allow display over other apps</button>'):'<p>Direct pen sends your color and zoom-adjusted width to the SDK. No overlay permission needed.</p>'):'')+
+ '<p>Turn off firmware handwriting and external overlays. Select solid Pen, then close this panel. SDK events alone cannot confirm hardware rendering.</p>'+
  '<p>Last reader state / counts since opening or reset<br>'+status+'</p><button onclick="resetInkPanel()">Reset ink counters</button>'+
  (rapidOn?'<label>SDK refresh delay <output id="idleMs">'+fwDelay+' ms</output></label><input type=range min=100 max=3000 step=50 value="'+fwDelay+'" oninput="setIdle(this.value)">':'')
 }
@@ -1252,7 +1258,7 @@ function fwSync(){
  const region=fwBounds(),b=rapidOn?[0,0,0,0]:region,key=b.join(',');
  const useRapid=rapidOn&&eink&&region[2]>0&&document.hasFocus();
  const args=useRapid?[...region,brushSize*cameraScale()*(window.devicePixelRatio||1),fwDelay]:[0,0,0,0,1,fwDelay];
- const next=useRapid?args.join(','):'';
+ args.push(useWindowInk);const next=useRapid?args.join(','):'';
  if(next!==rapidKey&&api?.rapidBounds){rapidKey=next;api.rapidBounds(...args)}
  if(key!==fwLast){fwBridge.inkBounds(...b);fwLast=key;fwChanges++}
 }
