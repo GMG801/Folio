@@ -23,6 +23,94 @@ public class Main extends Activity {
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     Paper paper;
     volatile Session session;
+    void loadCrash(TextView view){
+        if(android.os.Build.VERSION.SDK_INT<31)return;
+        new Thread(()->{
+            try{
+                for(ApplicationExitInfo e:getSystemService(ActivityManager.class)
+                        .getHistoricalProcessExitReasons(getPackageName(),0,12)){
+                    if(e.getReason()!=ApplicationExitInfo.REASON_CRASH_NATIVE)continue;
+                    String report;
+                    try(java.io.InputStream in=e.getTraceInputStream()){
+                        report=in==null?"Trace unavailable":Trace.read(in);
+                    }catch(Exception ex){report="Trace unavailable ("+ex.getClass().getSimpleName()+")";}
+                    String msg="Latest native crash "+new java.util.Date(e.getTimestamp())+"\n"+report;
+                    view.post(()->view.setText(msg));
+                    break;
+                }
+            }catch(RuntimeException ignored){}
+        },"ExitReport").start();
+    }
+
+    // Android debuggerd tombstone.proto. Only extract the abort and crashing thread.
+    static final class Trace {
+        final byte[] data;
+        int pos,end;
+        Trace(byte[] b,int start,int limit){data=b;pos=start;end=limit;}
+        long number(){
+            long v=0;
+            for(int shift=0;shift<64&&pos<end;shift+=7){
+                int x=data[pos++]&255;
+                v|=(long)(x&127)<<shift;
+                if(x<128)return v;
+            }
+            throw new IllegalArgumentException();
+        }
+        java.util.List<Trace> fields(int id,int wire,int limit){
+            java.util.List<Trace> out=new java.util.ArrayList<>();
+            Trace r=new Trace(data,pos,end);
+            while(r.pos<end&&out.size()<limit){
+                int tag=(int)r.number(),type=tag&7,start=r.pos;
+                long size;
+                switch(type){
+                    case 0:r.number();size=0;break;
+                    case 1:size=8;break;
+                    case 2:size=r.number();start=r.pos;break;
+                    case 5:size=4;break;
+                    default:throw new IllegalArgumentException();
+                }
+                if(size<0||size>end-r.pos)throw new IllegalArgumentException();
+                r.pos+=(int)size;
+                if((tag>>>3)==id&&type==wire)out.add(new Trace(data,start,r.pos));
+            }
+            return out;
+        }
+        long value(int id){
+            for(Trace t:fields(id,0,1))return t.number();
+            return 0;
+        }
+        String str(int id,int max){
+            for(Trace t:fields(id,2,1))return new String(data,t.pos,Math.min(max,t.end-t.pos),
+                    java.nio.charset.StandardCharsets.UTF_8).replace('\n',' ');
+            return "";
+        }
+        static String read(java.io.InputStream in)throws java.io.IOException{
+            java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
+            byte[] buf=new byte[16384];
+            int n;
+            while((n=in.read(buf))!=-1){
+                if(out.size()+n>8388608)return "Trace exceeds 8 MiB";
+                out.write(buf,0,n);
+            }
+            Trace root=new Trace(out.toByteArray(),0,out.size());
+            long tid=root.value(6);
+            StringBuilder s=new StringBuilder("Abort: ").append(root.str(14,480));
+            for(Trace entry:root.fields(16,2,2048)){
+                if(entry.value(1)!=tid)continue;
+                for(Trace t:entry.fields(2,2,1)){
+                    s.append("\nThread ").append(t.str(2,64));
+                    for(Trace f:t.fields(4,2,16)){
+                        String file=f.str(6,512);
+                        s.append("\n").append(file.substring(file.lastIndexOf('/')+1))
+                            .append(" +0x").append(Long.toHexString(f.value(1))).append(" ").append(f.str(4,90));
+                    }
+                }
+                break;
+            }
+            return s.toString();
+        }
+    }
+
     String previousExit(){
         if(Build.VERSION.SDK_INT<30)return "";
         try{
@@ -113,6 +201,13 @@ public class Main extends Activity {
         info.setText((previous==null?previousExit():previous.report()+"\n\n")+
             "BOOX display compatibility: "+compatibility+"\nSelect a brush to start a fresh page. Wait for ONYX TEST or ANDROID FALLBACK. Draw 10 lines and watch for ink before lifting. Tap the top bar with a finger for results, or use Back.\n\nFailed mapping uses Android ink. The header shows the active mode. Pages are temporary.");
         controls.addView(info);
+        if(previous==null){
+            TextView trace=new TextView(this);
+            trace.setTextColor(Color.BLACK);
+            trace.setTextIsSelectable(true);
+            controls.addView(trace);
+            loadCrash(trace);
+        }
         CheckBox region=new CheckBox(this);
         region.setText("Use SDK default area (skip setLimitRect)");
         region.setChecked(defaultRegion);
@@ -123,7 +218,7 @@ public class Main extends Activity {
         controls.addView(retry);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 7":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 8":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
@@ -453,7 +548,7 @@ public class Main extends Activity {
             catch(RuntimeException|LinkageError e){paper.invalidate();}
         };
         synchronized String report(){
-            return "Lab 7   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 8   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
                 "\nSDM helper matrix: "+matrixApi+"\nSDM helper map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
