@@ -35,6 +35,8 @@ public class Main extends Activity {
     }
     String contextState="OK";
     private static String compatibility;
+    // The SDM driver resolves static methods here. View is the host argument.
+    private static final String DISPLAY_HELPER="android.onyx.ViewUpdateHelper";
     // SDMDevice caches its method lookups. Configure the lab process before
     // initializing any Onyx object. Never request a class-wide exemption.
     private static synchronized void prepareDisplay(){
@@ -53,7 +55,13 @@ public class Main extends Activity {
             "invalidateWithUpdateMode","refreshScreen","byPass"
         };
         String[] signatures=new String[methods.length];
-        for(int i=0;i<methods.length;i++)signatures[i]="Landroid/view/View;->"+methods[i]+"(";
+        for(int i=0;i<methods.length;i++){
+            String name=methods[i];
+            boolean viewUpdate=name.equals("postInvalidateWithUpdateMode")||
+                name.equals("invalidateWithUpdateMode")||name.equals("refreshScreen");
+            String owner=viewUpdate?"android/view/View":DISPLAY_HELPER.replace('.','/');
+            signatures[i]="L"+owner+";->"+name+"(";
+        }
         try{
             boolean accepted=org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions(signatures);
             compatibility=accepted?"Request accepted":"Request declined";
@@ -95,7 +103,7 @@ public class Main extends Activity {
         controls.addView(retry);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(controls);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 5":"Ink results")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(previous==null?"Native Ink Lab 6":"Ink results")
             .setView(scroll).setNegativeButton("Exit",(d,i)->finish()).setCancelable(false).create();
         String[] labels={"Black   /   6 px","Red   /   16 px","Blue   /   32 px"};
         for(int i=0;i<labels.length;i++){
@@ -260,8 +268,9 @@ public class Main extends Activity {
         // Use ordinary public lookup, with no change to platform access restrictions.
         String inspect(boolean matrix){
             try{
-                Method method=matrix?View.class.getMethod("getEpdToViewMatrix"):
-                    View.class.getMethod("mapToRawTouchPoint",View.class,float[].class,float[].class);
+                Class<?> helper=Class.forName(DISPLAY_HELPER);
+                Method method=matrix?helper.getMethod("getEpdToViewMatrix"):
+                    helper.getMethod("mapToRawTouchPoint",View.class,float[].class,float[].class);
                 if(!Modifier.isStatic(method.getModifiers()))return "visible, non-static";
                 if(matrix){
                     Object value=method.invoke(null);
@@ -275,7 +284,8 @@ public class Main extends Activity {
                 method.invoke(null,paper,center,out);
                 if(!Float.isFinite(out[0])||!Float.isFinite(out[1]))return "visible, no finite result";
                 return "center -> "+Math.round(out[0])+", "+Math.round(out[1]);
-            }catch(NoSuchMethodException e){return "not visible (absent or restricted)";}
+            }catch(ClassNotFoundException e){return "Helper class unavailable";}
+            catch(NoSuchMethodException e){return "Helper method unavailable";}
             catch(ReflectiveOperationException|RuntimeException|LinkageError e){return issue(e);}
         }
         void probe(){
@@ -389,9 +399,9 @@ public class Main extends Activity {
                 catch(RuntimeException|LinkageError e){paper.invalidate();}});
         }
         synchronized String report(){
-            return "Lab 5   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
+            return "Lab 6   /   context "+contextState+"   /   "+(skip?"SDK default":"Full rect")+
                 "\nDriver "+driver+"\nRepeat "+detected+
-                "\nView matrix: "+matrixApi+"\nView map: "+pointApi+
+                "\nSDM helper matrix: "+matrixApi+"\nSDM helper map: "+pointApi+
                 "\nBefore pen "+before+(after.isEmpty()?"":"\nAfter detection "+after)+
                 "\nAfter open "+mapping+
                 "\nPressure > 0: "+positive+"   at origin "+zero+"   inside "+inside+
