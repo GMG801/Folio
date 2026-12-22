@@ -110,7 +110,7 @@ body.booxMode header>button{padding-inline:8px}
 'use strict';
 const $=q=>document.querySelector(q),c=$('canvas'),g=c.getContext('2d'),V=$('video'),pi=Math.PI,{sin,cos,hypot}=Math,
 add=(a,b)=>a.map((v,i)=>v+b[i]),mul=(a,k)=>a.map(v=>v*k),sub=(a,b)=>add(a,mul(b,-1)),dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0),cross=([a,b,c],[x,y,z])=>[b*z-c*y,c*x-a*z,a*y-b*x],unit=a=>mul(a,1/(hypot(...a)||1)),mix=(a,b,t)=>add(mul(a,1-t),mul(b,t)),O=[0,0,0],X=[1,0,0],Y=[0,1,0],Z=[0,0,1],range=n=>Array.from({length:n},(_,i)=>i);
-let fresh=()=>({planes:[['Front',O,X,Y],['Top',O,X,mul(Z,-1)],['Side',O,mul(Z,-1),Y]],i:0,s:[],images:[]}),D=fresh(),P=()=>D.planes[D.i],R=X,U=Y,N=Z,W,H,S,scale=1,center=O,tool='Pen',sym=false,ink='#202322',brushSize=3,pattern='Solid',pressure=75,grid=true,eink=true,light=0,glow=0,blur=0,radius=55,depth=false,stylus=false,selected=new Set(),historyBack=[],forward=[],active=null,tmp=[],cache=new Map(),frame=0,clean=false,recording=false;
+let fresh=()=>({planes:[['Front',O,X,Y],['Top',O,X,mul(Z,-1)],['Side',O,mul(Z,-1),Y]],i:0,s:[],images:[]}),D=fresh(),P=()=>D.planes[D.i],R=X,U=Y,N=Z,W,H,S,scale=1,center=O,tool='Pen',sym=false,ink='#202322',brushSize=3,pattern='Solid',pressure=75,grid=true,eink=true,light=0,glow=0,blur=0,radius=55,depth=false,stylus=!!window.BooxInk,selected=new Set(),historyBack=[],forward=[],active=null,tmp=[],cache=new Map(),frame=0,clean=false,recording=false;
 let draft=null,tilt=90,slot=0,units='mm',colors=['#202322','#616562','#999999','#ffffff','#b53432','#e77a25','#e6b832','#47814a','#197574','#2863ae','#683b98','#ac4871'];
 const factors={mm:1,cm:10,m:1000,in:25.4,ft:304.8};
 let fastStylus=true,screenPattern=true,patternPressure=false,minWidth=65,planeLabels=true;
@@ -331,9 +331,9 @@ function nativeStroke(doc,plane,samples){
  if(doc!==nativeDoc||!current||plane!==D.i||tool!=='Pen'||!rapidOn||!nativeMode||active||
     Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return false;
  const r=c.getBoundingClientRect(),scale=window.devicePixelRatio||1;
- return appendPenSamples(samples,[-r.left,-r.top],scale)
+ return appendPenSamples(samples,[-r.left,-r.top],scale,!incrementalInk)
 }
-function appendPenSamples(samples,offset,scale=1){
+function appendPenSamples(samples,offset,scale=1,fountain=false){
  if(active||Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return true;
  let path=[],q=[];
  for(let [x,y,p] of samples){
@@ -341,7 +341,12 @@ function appendPenSamples(samples,offset,scale=1){
   let pos=point([x/scale+offset[0],y/scale+offset[1]]),last=path.at(-1);
   if(last&&hypot(...sub(pos,last))<1e-6)continue;
   let f=p>0&&p<=1?Math.max(minWidth/100,1+pressure/100*(1.8*p-.9)):(q.at(-1)??1);
-  q.push(q.length&&f<q.at(-1)?q.at(-1)*.86+f*.14:f);path.push(pos)
+  if(fountain&&pressure>0){
+   const lower=Math.min(1,Math.max(.05,minWidth/100));
+   f=1-pressure/100*(1-lower)*(1-Math.min(1,Math.max(0,p)));
+   if(q.length)f=p<=.025?q.at(-1):q.at(-1)*.45+f*.55;
+  }
+  q.push(!fountain&&q.length&&f<q.at(-1)?q.at(-1)*.86+f*.14:f);path.push(pos)
  }
  if(!path.length)return false;
  if(path.length===1){path.push(path[0].slice());q.push(q[0])}
@@ -1208,7 +1213,7 @@ let fwOn=localStorage.getItem('folioFirmware')!=='off',fwDelay=Math.min(3000,Mat
 let fwLast='',fwTimer=0,fwPen=null,fwQueued=false,fwDirty=false;
 let fwQuiet=localStorage.getItem('folioQuiet')!=='off',fwRetry=localStorage.getItem('folioRetry')==='on';
 let fwHits=0,fwCommits=0,fwChanges=0,fwRetries=0;
-let incrementalInk=true,nativeMode=true,useWindowInk=false,rapidOn=false,rapidKey='',lastInkColor='';
+let incrementalInk=false,nativeMode=true,useWindowInk=false,rapidOn=!!window.BooxInk?.rapidBounds&&localStorage.folioNativeInk!=='off',rapidKey='',lastInkColor='';
 function selectInkPath(mode){
  incrementalInk=mode==="front";
  nativeMode=incrementalInk||mode==="native";
@@ -1216,7 +1221,7 @@ function selectInkPath(mode){
 }
 function toggleRapid(on){
  if(on&&booxWanted)leaveBoox();
- rapidOn=on;
+ rapidOn=on;localStorage.folioNativeInk=on?'on':'off';
  if(on){eink=true;fastStylus=true;fastInput()}
  fwSync();panel('Ink');draw()
 }
@@ -1228,10 +1233,10 @@ function resetInkPanel(){resetInkCounts();panel('Ink')}
 function rapidSettings(){
  if(!window.BooxInk?.rapidBounds)return '';
  const status=window.BooxInk.rapidStats();
- return '<label>Rapid Ink (experimental)<input type=checkbox '+(rapidOn?'checked':'')+' onchange="toggleRapid(this.checked)"></label>'+
- (rapidOn?'<label>Preview<select onchange="selectInkPath(this.value)"><option value="front" '+(incrementalInk?'selected':'')+'>Front buffer</option><option value="native" '+(nativeMode&&!incrementalInk?'selected':'')+'>Native canvas</option><option value="direct" '+(!nativeMode&&!useWindowInk?'selected':'')+'>Direct pen</option><option value="overlay" '+(useWindowInk?'selected':'')+'>Window overlay</option></select></label>'+
+ return '<label>BOOX instant ink<input type=checkbox '+(rapidOn?'checked':'')+' onchange="toggleRapid(this.checked)"></label>'+
+ (rapidOn?'<label>Preview<select onchange="selectInkPath(this.value)"><option value="front" '+(incrementalInk?'selected':'')+'>Front buffer</option><option value="native" '+(nativeMode&&!incrementalInk?'selected':'')+'>Onyx raw ink</option></select></label>'+
  (useWindowInk?'<p>Fixed black, 3 px. Folio removes the overlay when it loses focus. Android downs are unavailable in this mode.</p>'+
- (window.BooxInk.overlayAllowed()?'':'<button onclick="window.BooxInk.overlaySettings()">Allow display over other apps</button>'):incrementalInk?'<p>Android draws new segments directly into a preview layer. Onyx pen callbacks are off in this mode. Check Native commits after drawing.</p>':nativeMode?'<p>Native canvas captures the pen and sends each finished stroke to 3D on lift. No overlay permission needed.</p>':'<p>Direct pen sends your color and zoom-adjusted width to the SDK. No overlay permission needed.</p>'):'')+
+ (window.BooxInk.overlayAllowed()?'':'<button onclick="window.BooxInk.overlaySettings()">Allow display over other apps</button>'):incrementalInk?'<p>Android draws new segments directly into a preview layer. Onyx pen callbacks are off in this mode. Check Native commits after drawing.</p>':nativeMode?'<p>Solid Pen uses Fountain with pressure, or Pencil at 0% pressure. Each lift commits a stroke to the active plane.</p>':'<p>Direct pen sends your color and zoom-adjusted width to the SDK. No overlay permission needed.</p>'):'')+
  '<p>Turn off firmware handwriting and external overlays. Select solid Pen, then close this panel. SDK events alone cannot confirm hardware rendering.</p>'+
  '<p>Last reader state / counts since opening or reset<br>'+status+'</p><button onclick="resetInkPanel()">Reset ink counters</button>'+
  (rapidOn?'<label>Idle refresh delay <output id="idleMs">'+fwDelay+' ms</output></label><input type=range min=100 max=3000 step=50 value="'+fwDelay+'" oninput="setIdle(this.value)">':'')
@@ -1287,7 +1292,7 @@ function fwFinish(){
  if(current&&!document.hidden&&!active){draw();fwBridge.inkFrame()}
 }
 function fwInside(e){
- if(!fwBridge||!fwOn||booxWanted||!eink||!fwLast)return false;
+ if(rapidOn||!fwBridge||!fwOn||booxWanted||!eink||!fwLast)return false;
  const [l,t,r,b]=fwLast.split(',').map(Number),d=window.devicePixelRatio||1;
  return e.clientX*d>=l&&e.clientX*d<r&&e.clientY*d>=t&&e.clientY*d<b
 }
