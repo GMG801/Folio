@@ -146,7 +146,9 @@ main{--cubeSize:clamp(80px,15vh,112px)}
 #fastTools{left:8px;bottom:7px;max-width:calc(100% - var(--cubeSize) - 30px)}
 #contextTools{bottom:61px;left:96px;max-width:calc(100% - var(--cubeSize) - 128px);border:1px solid #777}
 #fastTools button,#contextTools button{padding:0 10px;flex-shrink:0;font-size:13px}
-#contextTools input[type=color]{min-width:40px;height:40px;border:1px solid #666;border-radius:7px;padding:3px;background:white}
+#autoFillLabel{display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:14px;font-weight:600;margin:0;padding:0 7px;height:42px;cursor:pointer}
+#autoFillLabel input{width:21px;height:21px;margin:0;accent-color:#141717}
+#fastTools input[type=color],#contextTools input[type=color]{min-width:40px;height:40px;border:1px solid #666;border-radius:7px;padding:3px;background:white}
 #fastTools[hidden],#contextTools[hidden]{display:none}
 main nav{max-height:calc(100% - 120px);top:50%;transform:translateY(-50%)}
 #note{bottom:62px}
@@ -260,13 +262,13 @@ function endFast(){
  if(active.q.length===1)active.q.push(active.q[0]);
  historyBack.push({append:tmp.length});if(historyBack.length>25)historyBack.shift();forward=[];
  if(active.deferInk){
-  D.s.push(...tmp);tmp=[];active=null;fwCommits++;queueSave();return
+  commitPaths(tmp);tmp=[];active=null;fwCommits++;queueSave();scheduleDepth();return
  }
  if(fastStylus&&active.pen&&pattern==='Solid'){
   g.drawImage(live,0,0,W,H);
   if(active.pts.length===2&&active.pts[0]===active.pts[1])for(let s of tmp)liveSegment(s,s.p[0],s.p[0],0,g)
  }else for(let s of tmp)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j,g));
- D.s.push(...tmp);tmp=[];active=null;
+ commitPaths(tmp);tmp=[];active=null;
  clearLive();queueSave();scheduleDepth();
  $('#note').textContent='Pen  /  '+brushSize+'  ·  '+D.s.length+' strokes'
 }
@@ -449,7 +451,7 @@ function appendPenSamples(samples,offset,scale=1,fountain=false){
  let strokes=[stroke(path,q)];
  if(sym){let [,o,u]=P();strokes.push(stroke(path.map(p=>sub(p,mul(u,2*dot(sub(p,o),u)))),q.slice()))}
  historyBack.push({append:strokes.length});if(historyBack.length>25)historyBack.shift();forward=[];
- D.s.push(...strokes);
+ commitPaths(strokes);
  for(let s of strokes)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j,g));
  queueSave();scheduleDepth();return true
 }
@@ -681,7 +683,7 @@ function splineStrokes(points){
 }
 function commitSpline(){
  if(tool!=='Spline'||anchors.length<2)return;
- checkpoint();D.s.push(...splineStrokes(anchors));resetPoints();save();draw()
+ checkpoint();commitPaths(splineStrokes(anchors));resetPoints();save();draw()
 }
 function guides(){
  let picks=active?[...anchors,(active.planeEnd||active.pts.at(-1))]:anchors;
@@ -715,7 +717,7 @@ function finishPick(){
   let [a,b]=anchors,d=sub(b,a),v=sub(p,a);
   if((tool==='3-point triangle'||tool==='Right triangle')&&hypot(...cross(d,v))*S<hypot(...d))return;
   if(tool==='Centerpoint arc'&&Math.abs(arcData(a,b,p).sweep)<1e-6)return;
-  checkpoint();D.s.push(...tmp);save();resetPoints()
+  checkpoint();commitPaths(tmp);save();resetPoints()
  }else anchors.push(p)
 }
 
@@ -771,7 +773,7 @@ for(let [k,d] of Object.entries(paths)){
  button.onclick=()=>k==='Curve'?panel('Curve'):choose(k);
  $('nav').append(button)
 }
-function choose(k){$('#snapHint').hidden=true;if(k==='Area')selected.clear();if(booxWanted){pauseBoox();resumeBoox()}if(active?.fast||active?.lasso){clearLive();active=null;fingers.clear()}if(k==='Shapes'){panel('Shapes');return}resetPoints();draft=null;$('#tilt').hidden=true;tool=k;fastInput();if(!penOpen())hide();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tool===(shapes.includes(k)?'Shapes':steps[k]?'Curve':k)));draw()}
+function choose(k){$('#snapHint').hidden=true;if(booxWanted){pauseBoox();resumeBoox()}if(active?.fast||active?.lasso){clearLive();active=null;fingers.clear()}if(k==='Shapes'){panel('Shapes');return}resetPoints();draft=null;$('#tilt').hidden=true;tool=k;fastInput();if(!penOpen())hide();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tool===(shapes.includes(k)?'Shapes':steps[k]?'Curve':k)));draw()}
 function hide(){if(arrangement)cancelArray();$('aside').hidden=true}
 function project(p){let a=sub(p,center);return [W*.55+dot(a,R)*S,H*.5-dot(a,U)*S]}
 function delta(x,y){return add(mul(R,x/S),mul(U,-y/S))}
@@ -1331,22 +1333,26 @@ function startMenu(){
   try{editItem(false,null,validate(JSON.parse(await f.text())),f.name.replace(/\.json$/i,''))}catch{alert('Choose a valid Folio JSON project.')}finally{e.target.value=''}
  }
 }
-const shortcuts=['Line',...shapes,...Object.keys(steps).filter(k=>!shapes.includes(k)),'Curve','Area','Pen','Erase','Select','Move','Liquify','Orbit','Plane','Planes','Edit','Normal','Undo','Redo'];
-const defaults=['Line','Rectangle','Circle','3-point arc','Spline','Area'];
-let favorites=defaults.slice(),snaps={Points:false,Edges:false,Horizontal:false,Vertical:false},partial=false,eraseRadius=12,fillInk='#96abb6';
+const shortcuts=['Line',...shapes,...Object.keys(steps).filter(k=>!shapes.includes(k)),'Curve','Offset plane','Between planes','From view','Pen','Erase','Select','Move','Liquify','Orbit','Plane','Planes','Edit','Normal','Undo','Redo'];
+const defaults=['Line','Rectangle','Circle','3-point arc','Spline','Offset plane'];
+let autoFill=false,favorites=defaults.slice(),snaps={Points:false,Edges:false,Horizontal:false,Vertical:false},partial=false,eraseRadius=12,fillInk='#96abb6';
 try{
  const x=JSON.parse(localStorage.folioTools||'{}');
+ autoFill=x.autoFill===true;
+ if(Array.isArray(x.favorites))x.favorites=x.favorites.map(k=>k==='Area'?'Offset plane':k);
  if(x.favorites?.length===6&&x.favorites.every(k=>shortcuts.includes(k)))favorites=x.favorites;
  for(const k in snaps)snaps[k]=!!x.snaps?.[k];
  partial=!!x.partial;eraseRadius=Math.max(3,Math.min(60,+x.radius||12));
  if(/^#[0-9a-f]{6}$/i.test(x.fill))fillInk=x.fill
 }catch{}
 function rememberTools(){
- try{localStorage.folioTools=JSON.stringify({favorites,snaps,partial,radius:eraseRadius,fill:fillInk})}catch{}
+ try{localStorage.folioTools=JSON.stringify({autoFill,favorites,snaps,partial,radius:eraseRadius,fill:fillInk})}catch{}
 }
 function quickTool(k){
  if(k==='Undo'||k==='Redo')return undo(k==='Undo'?-1:1);
  if(k==='Normal')return face();
+ if(k==='From view')return newPlane();
+ if(k==='Offset plane'||k==='Between planes'){panel('Planes');return planeForm(k==='Between planes')}
  if(['Planes','Edit'].includes(k))return panel(k);
  choose(k)
 }
@@ -1395,22 +1401,30 @@ function quickEdit(k){
  if(k==='Clear'){selected.clear();hide();draw();return}
  if(k==='Scale')return configureQuick('Scale');
  if(k==='Move'){depth=false;return choose('Move')}
- if(['Fill','Loft','Unfill'].includes(k))return makeSurface(k);
+
  changeSelection(k,true)
 }
 function quickBars(){
- const bar=$('#fastTools'),ctx=$('#contextTools'),erase=tool==='Erase',area=tool==='Area';
+ const bar=$('#fastTools'),ctx=$('#contextTools'),erase=tool==='Erase';
  const off=!!(draft||arrangement||positioning||tool==='Spline'||clean);
- bar.hidden=off;ctx.hidden=off||!(selected.size||erase||area);
+ bar.hidden=!!(draft||arrangement||positioning||clean);ctx.hidden=off||!(selected.size||erase);
  const enabled=Object.values(snaps).some(Boolean),key=[...favorites,tool,enabled].join('/');
  if(bar.dataset.key!==key){
   bar.dataset.key=key;bar.replaceChildren();
+  const toggle=document.createElement('label');toggle.id='autoFillLabel';
+  const check=document.createElement('input');check.type='checkbox';check.checked=autoFill;
+  check.onchange=()=>{autoFill=check.checked;rememberTools();draw()};
+  toggle.append(check,'Auto fill');bar.append(toggle);
+  const swatch=document.createElement('input');swatch.type='color';swatch.value=fillInk;swatch.title='Fill color';swatch.setAttribute('aria-label','Fill color');
+  swatch.oninput=()=>{fillInk=swatch.value;rememberTools();const c=ctx.querySelector('input[type=color]');if(c)c.value=fillInk};bar.append(swatch);
+  if(tool==='Spline')return;
   for(const k of favorites)action(bar,k,()=>quickTool(k),k===tool?'on':'');
   action(bar,'Snap',()=>configureQuick('Snap'),enabled?'on':'');
   action(bar,'Customize',()=>configureQuick('Favorites'))
  }
  if(ctx.hidden)return;
- const tag=[erase,area,partial,selected.size].join('/');
+ const loft=selectedLoft();
+ const tag=[erase,partial,selected.size,loft?.[0].skin.id,loft?.map(s=>s.skin.cap).join(',')].join('/');
  if(ctx.dataset.key===tag)return;
  ctx.dataset.key=tag;ctx.replaceChildren();
  if(erase){
@@ -1423,9 +1437,19 @@ function quickBars(){
  }
  if(selected.size)for(const [label,k] of [['Deselect','Clear'],['Move','Move'],['Copy','copy'],['Delete','delete'],['Mirror X','x'],['Mirror Y','y'],['Across plane','normal'],['Scale','Scale']])action(ctx,label,()=>quickEdit(k));
  const color=document.createElement('input');color.type='color';color.value=fillInk;color.title='Surface color';color.setAttribute('aria-label','Surface color');
- color.oninput=()=>{fillInk=color.value;rememberTools()};ctx.append(color);
- if(selected.size)for(const k of ['Fill','Loft','Unfill'])action(ctx,k,()=>quickEdit(k));
- else ctx.insertAdjacentHTML('beforeend','<strong style="white-space:nowrap;padding:0 8px">Trace a filled area</strong>')
+ color.oninput=()=>{fillInk=color.value;rememberTools();bar.querySelector('input[type=color]').value=fillInk};ctx.append(color);
+ if(loft){
+  for(const i of [0,1]){
+   const on=!!loft.find(s=>s.skin.ring===i)?.skin.cap;
+   action(ctx,'Cap '+(i+1),()=>setCap(i,!on),on?'on':'').setAttribute('aria-pressed',String(on))
+  }
+  action(ctx,'Remove loft',()=>makeSurface('Remove loft'));
+  // Keep end controls next to Deselect on small screens.
+  const buttons=Array.from(ctx.children||[]).slice(-3);
+  if(buttons.length)ctx.children[0].after(color,...buttons);
+  ctx.scrollLeft=0
+ }
+ for(const k of (loft?['Fill','Unfill']:['Fill','Unfill','Loft','Close loop']))action(ctx,k,()=>makeSurface(k))
 }
 
 function snapPoint(screen,start){
@@ -1522,6 +1546,46 @@ function cloneSkin(t,map){
  if(!map.has(key))map.set(key,uid());
  t.skin={...t.skin,id:map.get(key)}
 }
+function hasArea(p){
+ const a=p[0],b=p.find(q=>hypot(...sub(q,a))>1e-6);
+ if(!b)return false;
+ const axis=unit(sub(b,a));
+ return p.some(q=>hypot(...cross(axis,sub(q,a)))>1e-5)
+}
+function closePathStroke(s){
+ if(hypot(...sub(s.p[0],s.p.at(-1)))<1e-7)return;
+ s.p=s.p.concat([s.p[0].slice()]);
+ if(s.q)s.q=s.q.concat([s.q[0]??1])
+}
+// Measure the gap in screen pixels, including the width of the ink at the seam.
+function nearLoop(s){
+ const a=project(s.p[0]),distance=q=>hypot(...sub(project(q),a));
+ const gap=distance(s.p.at(-1));
+ if(gap>Math.max(22,s.w*S+6))return false;
+ return s.p.some(p=>distance(p)>Math.max(3,gap*2.5))
+}
+function commitPaths(paths){
+ for(const s of paths){
+  if(s.kind==='Line'||s.p.length<3)continue;
+  if(!autoFill&&!(s.freehand&&nearLoop(s)))continue;
+  if(!hasArea(s.p))continue;
+  closePathStroke(s);
+  if(autoFill)s.skin={id:uid(),count:1,ring:0,order:0,color:fillInk}
+ }
+ D.s.push(...paths)
+}
+function selectedLoft(){
+ const first=selected.values().next().value;
+ if(!first?.skin||!Array.from(selected).every(s=>s.skin?.id===first.skin.id))return null;
+ const group=D.s.filter(s=>s.skin?.id===first.skin.id);
+ return group.some(s=>s.skin.ring===1)?group:null
+}
+function setCap(i,on){
+ const group=selectedLoft();if(!group)return;
+ checkpoint();
+ for(const s of group)if(s.skin.ring===i)s.skin.cap=on?fillInk:null;
+ save();draw()
+}
 function profiles(items){
  const left=new Set(items),out=[],dist=(a,b)=>hypot(...sub(a,b));
  while(left.size){
@@ -1537,24 +1601,38 @@ function profiles(items){
    ring.push([next,rev]);left.delete(next);end=next.p.at(rev?0:-1)
   }
   const pts=ring.flatMap(([s])=>s.p);
-  const b=pts.find(p=>dist(p,a)>1e-6);
-  if(!b||!pts.some(p=>hypot(...cross(sub(b,a),sub(p,a)))>1e-7))return [];
-  if(dist(a,end)>12/S)return [];
+  if(!hasArea(pts))return [];
+  if(dist(a,end)>12/S&&!(ring.length===1&&(first.freehand||first.q)))return [];
   out.push(ring)
  }
  return out
 }
 function makeSurface(k){
- const rings=profiles(selected);
- if(k!=='Unfill'&&(!rings.length||k==='Loft'&&rings.length!==2))return alert(k==='Loft'?'Select two closed profiles on different planes.':'Select closed outlines. Join any gaps or trace with Area.');
- checkpoint();detachSkin(selected);
- if(k!=='Unfill'){
-  const common=uid();
-  rings.forEach((ring,i)=>{
-   const id=k==='Loft'?common:uid();
-   ring.forEach(([s,rev],order)=>s.skin={id,order,rev,ring:k==='Loft'?i:0,count:k==='Loft'?selected.size:ring.length,color:fillInk})
-  })
+ if(!selected.size)return;
+ if(k==='Close loop'){
+  const paths=[...selected].filter(s=>hasArea(s.p));
+  if(!paths.length)return alert('Select a curved stroke to join its ends.');
+  checkpoint();paths.forEach(closePathStroke);save();draw();return
  }
+ const group=selectedLoft();
+ if(group&&(k==='Fill'||k==='Unfill')){
+  const ends=new Set([...selected].map(s=>s.skin.ring));
+  checkpoint();
+  for(const s of group)if(ends.has(s.skin.ring))s.skin.cap=k==='Fill'?fillInk:null;
+  save();draw();return
+ }
+ if(k==='Unfill'||k==='Remove loft'){
+  checkpoint();detachSkin(selected);save();draw();return
+ }
+ const rings=profiles(selected);
+ if(!rings.length||k==='Loft'&&rings.length!==2)return alert(k==='Loft'?'Select two closed outlines on different planes.':'Select an outline. Use Close loop to join the ends of a curve.');
+ const loft=k==='Loft',common=uid();
+ checkpoint();detachSkin(selected);
+ rings.forEach((ring,i)=>{
+  const id=loft?common:uid();
+  if(ring.length===1)closePathStroke(ring[0][0]);
+  ring.forEach(([s,rev],order)=>s.skin={id,order,rev,ring:loft?i:0,count:loft?selected.size:ring.length,color:fillInk,cap:null})
+ });
  save();draw()
 }
 function sampleRing(p,n){
@@ -1596,7 +1674,10 @@ function surfaces(out,items,normal,origin){
    if(score<min){min=score;off=k;sign=dir}
   }
   const C=A.map((_,i)=>B[(off+sign*i+n)%n]);
-  face(A,color);face(C,color);
+  for(const i of [0,1]){
+   const cap=strokes.find(s=>s.skin.ring===i)?.skin.cap;
+   if(typeof cap==='string'&&/^#[\da-f]{6}$/i.test(cap))face(i?C:A,cap)
+  }
   for(let i=0;i<n;i++){
    const j=(i+1)%n,q=unit(cross(sub(A[j],A[i]),sub(C[i],A[i])));
    const shade=.68+.3*Math.abs(dot(q,unit([.5,.8,.4])));
@@ -1623,10 +1704,6 @@ if(tool==='Line')p=range(81).map(i=>mix(a,b,i/80));
 if(tool==='Circle'){let r=hypot(...sub(a,b));p=range(145).map(i=>add(a,add(mul(P()[2],r*cos(i*pi/72)),mul(P()[3],r*sin(i*pi/72)))))}
 if(tool==='Curve')for(let k=0;k<5;k++)p=p.map((v,i)=>i&&i<p.length-1?mix(v,mix(p[i-1],p[i+1],.5),.7):v);
 tmp=[stroke(p,tool==='Pen'||tool==='Curve'?q:null)];if(sym){let [,o,u]=P();tmp.push(stroke(p.map(v=>sub(v,mul(u,2*dot(sub(v,o),u)))),tmp[0].q))}
- if(tool==='Area'){
-  if(p.length<3){tmp=[];return}
-  for(const s of tmp){s.p=s.p.concat([s.p[0]]);s.color=fillInk;s.w=1;s.pattern='Solid';s.skin={id:uid(),count:1,ring:0,order:0,color:fillInk}}
- }
 }
 function lassoMatches(loop){
  const edges=loop.map(([x,y],i)=>{
@@ -1703,7 +1780,7 @@ if(e.pointerType==='pen'){if(active?.fast||active?.lasso)clearLive();fingers.cle
 if(draft&&e.pointerType!=='touch')return;
 c.setPointerCapture(e.pointerId);let x=xy(e);fingers.set(e.pointerId,x);if(fingers.size>1){if(active?.fast||active?.lasso)clearLive();active=null;tmp=[];draw();return}
 if(e.pointerType==='touch'&&(stylus||draft))return;
-if((steps[tool]||['Pen','Line','Curve','Area','Plane',...shapes].includes(tool))&&Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return;
+if((steps[tool]||['Pen','Line','Curve','Plane',...shapes].includes(tool))&&Math.abs(dot(N,cross(P()[2],P()[3])))<.04)return;
 if(tool==='Pen'&&eink&&!recording){beginFast(e,x);return}
 if(tool==='Select'){active={lasso:[x],pen:e.pointerType==='pen',id:e.pointerId};return}
 if(tool==='Move'&&!selected.size){let s=hit(x);if(!s)return;D.s.filter(t=>t===s||s.group&&s.group===t.group).forEach(t=>selected.add(t))}
@@ -1753,7 +1830,7 @@ c.onpointerup=e=>{
  if(hypot(...sub(active.start,active.last))>10){
  draft=hinge(active.pts[0],(active.planeEnd||active.pts.at(-1)));$('#tilt').hidden=false;angle(draft.cameraAngle)
  }
- }else{D.s.push(...tmp);save()}
+ }else{commitPaths(tmp);save()}
  tmp=[];active=null;draw()}
  fingers.delete(e.pointerId)
 };
