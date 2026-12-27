@@ -220,10 +220,14 @@ function liveSegment(s,a,b,j,ctx=lg){
  if(s.pattern==='Dots'||a===b){ctx.arc(...project(a),ctx.lineWidth/2,0,2*pi);ctx.fill()}
  else{ctx.moveTo(...project(a));ctx.lineTo(...project(b));ctx.stroke()}
 }
+function previewFill(s){
+ return autoFill&&s.kind!=='Line'&&s.p.length>2&&hasArea(s.p)
+}
 function penTick(){
  liveFrame=0;if(!active?.fast)return;
- if(pattern!=='Solid'){
+ if(autoFill||pattern!=='Solid'){
   lg.clearRect(0,0,W,H);
+  for(const s of tmp)if(previewFill(s))paintFace(lg,project,{p:s.p,color:fillColor()});
   for(let s of tmp)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j))
  }
  if(active.length&&!(active.pen&&fastStylus))caption('Path '+measure(active.length/2.2))
@@ -238,7 +242,7 @@ function fastPoint(p,q){
   s.p.push(b);
   if(!active.deferInk&&pattern==='Solid')liveSegment(s,s.p[j-1]||b,b,j)
  }
- if(!active.deferInk&&!liveFrame&&!(active.pen&&fastStylus&&pattern==='Solid'))liveFrame=requestAnimationFrame(penTick)
+ if(!active.deferInk&&!liveFrame&&(autoFill||!(active.pen&&fastStylus&&pattern==='Solid')))liveFrame=requestAnimationFrame(penTick)
 }
 function beginFast(e,x){
  let pts=[],q=[];
@@ -264,7 +268,8 @@ function endFast(){
  if(active.deferInk){
   commitPaths(tmp);tmp=[];active=null;fwCommits++;queueSave();scheduleDepth();return
  }
- if(fastStylus&&active.pen&&pattern==='Solid'){
+ if(autoFill||fastStylus&&active.pen&&pattern==='Solid'){
+  if(autoFill){if(liveFrame)cancelAnimationFrame(liveFrame);penTick()}
   g.drawImage(live,0,0,W,H);
   if(active.pts.length===2&&active.pts[0]===active.pts[1])for(let s of tmp)liveSegment(s,s.p[0],s.p[0],0,g)
  }else for(let s of tmp)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j,g));
@@ -452,6 +457,7 @@ function appendPenSamples(samples,offset,scale=1,fountain=false){
  if(sym){let [,o,u]=P();strokes.push(stroke(path.map(p=>sub(p,mul(u,2*dot(sub(p,o),u)))),q.slice()))}
  historyBack.push({append:strokes.length});if(historyBack.length>25)historyBack.shift();forward=[];
  commitPaths(strokes);
+ if(autoFill)for(const s of strokes)if(s.skin)paintFace(g,project,{p:s.p,color:s.skin.color});
  for(let s of strokes)patternSegments(s,(a,b,j)=>liveSegment(s,a,b,j,g));
  queueSave();scheduleDepth();return true
 }
@@ -482,7 +488,7 @@ function syncPenStrip(){
  if(state===stripState)return;
  $('#penStrip').innerHTML=penBank.map(([v,w,p],i)=>{
   const label='Pen '+(i+1)+', '+v+', '+w+' px, pressure '+p+'%';
-  return `<button title="${label}" aria-label="${label}" aria-pressed="${i===penSlot&&v===ink&&w===brushSize&&p===pressure}" onclick="usePen(${i})"><span style="background:${v};width:${Math.min(21,10+w)}px"></span>${i+1}</button>`
+  return `<button title="${label}" aria-label="${label}" aria-pressed="${i===penSlot&&v===ink&&w===brushSize&&p===pressure}" onclick="tapPen(${i})"><span style="background:${v};width:${Math.min(21,10+w)}px"></span>${i+1}</button>`
  }).join('');
  stripState=state
 }
@@ -498,6 +504,14 @@ function penOpen(){return !$('aside').hidden&&!!$('#pens')}
 function refreshPens(){
  const y=$('aside').scrollTop;
  panel('Palette');$('aside').scrollTop=y
+}
+function tapPen(i){
+ const [v,w,p]=penBank[i];
+ if(i===penSlot&&v===ink&&w===brushSize&&p===pressure&&(tool==='Pen'||selected.size)){
+  if(!penOpen())panel('Palette');
+  return
+ }
+ usePen(i)
 }
 function usePen(i){
  const keep=penOpen();
@@ -1036,9 +1050,13 @@ for(let im of D.images){if(!clean&&positioning?.image===im)im={...im,o:positioni
 if(!clean&&!edge&&(grid||sym)){g.save();for(let [a,b] of [[u,v],[v,u]])for(let i=-10;i<=10;i++){let m=sym&&a===u&&!i;if(!grid&&!m)continue;let q=add(o,mul(a,i*22));g.strokeStyle=m?'#222':i?'#dededa':'#aaa';g.lineWidth=m?2:1;g.setLineDash(i?[2,6]:[6,5]);line(add(q,mul(b,-220)),add(q,mul(b,220)))}g.restore()}
 if(!clean&&planeLabels&&!draft)labelPlanes();
 g.lineCap='round';let segments=[];
+if(!active?.fast)for(const s of tmp){
+ if(previewFill(s))s.skin={id:s.skin?.id||uid(),count:1,ring:0,order:0,color:fillColor()};
+ else if(s.skin)delete s.skin
+}
 const displayed=arrangement?.valid&&!clean?D.s.filter(s=>!selected.has(s)).concat(arrangement.items):active?.fast?D.s:D.s.concat(tmp);
 surfaces(segments,displayed,N,center);for(let s of displayed)patternSegments(s,(a,b,j)=>depthParts(segments,N,center,S,s,a,b,j));
-segments.sort((a,b)=>a[0]-b[0]);
+orderScene(segments);
 if(!clean&&selected.size){
  g.strokeStyle=g.fillStyle='#858585';
  for(let [,s,a,b,j] of segments)if(selected.has(s)){
@@ -1058,7 +1076,7 @@ if(!clean){
  $('#note').style.bottom='';
  if(active&&tool==='Erase'&&partial){g.save();g.strokeStyle='#333';g.lineWidth=1;g.beginPath();g.arc(...active.last,eraseRadius,0,2*pi);g.stroke();g.restore()}
  if(arrangement){arrayGuide();return}
- if(active?.fast){if(!liveFrame&&!(active.pen&&fastStylus&&pattern==='Solid'))liveFrame=requestAnimationFrame(penTick);return}
+ if(active?.fast){if(!liveFrame&&(autoFill||!(active.pen&&fastStylus&&pattern==='Solid')))liveFrame=requestAnimationFrame(penTick);return}
  if(draft)surface(draft);
  else if(active&&tool==='Plane'&&hypot(...sub(active.start,active.last))>2){
  let h=hinge(active.pts[0],(active.planeEnd||active.pts.at(-1)));tilt=h.cameraAngle;surface(h);$('#note').textContent='Through camera · Release to adjust'
@@ -1135,7 +1153,7 @@ function previewImage(d,r,u){
  ctx.lineJoin=ctx.lineCap='round';
  const parts=[],normal=unit(cross(r,u));
  for(const s of d.s)for(let j=1;j<s.p.length;j++)depthParts(parts,normal,O,k,s,s.p[j-1],s.p[j],j);
- surfaces(parts,d.s,normal,O);parts.sort((a,b)=>a[0]-b[0]);
+ surfaces(parts,d.s,normal,O);orderScene(parts);
  for(const [,s,a,b] of parts){if(!s){paintFace(ctx,xy,a);continue}ctx.strokeStyle=s.color;ctx.lineWidth=Math.max(1.4,s.w*k);ctx.beginPath();ctx.moveTo(...xy(a));ctx.lineTo(...xy(b));ctx.stroke()}
  if(!d.s.length&&!d.images.length){ctx.fillStyle='#888';ctx.font='20px Arial';ctx.textAlign='center';ctx.fillText('Blank drawing',192,126)}
  return canvas.toDataURL('image/png')
@@ -1335,18 +1353,18 @@ function startMenu(){
 }
 const shortcuts=['Line',...shapes,...Object.keys(steps).filter(k=>!shapes.includes(k)),'Curve','Offset plane','Between planes','From view','Pen','Erase','Select','Move','Liquify','Orbit','Plane','Planes','Edit','Normal','Undo','Redo'];
 const defaults=['Line','Rectangle','Circle','3-point arc','Spline','Offset plane'];
-let autoFill=false,favorites=defaults.slice(),snaps={Points:false,Edges:false,Horizontal:false,Vertical:false},partial=false,eraseRadius=12,fillInk='#96abb6';
+let followInk=true,autoFill=false,favorites=defaults.slice(),snaps={Points:false,Edges:false,Horizontal:false,Vertical:false},partial=false,eraseRadius=12,fillInk='#96abb6';
 try{
  const x=JSON.parse(localStorage.folioTools||'{}');
- autoFill=x.autoFill===true;
+ autoFill=x.autoFill===true;followInk=x.followInk!==false;
  if(Array.isArray(x.favorites))x.favorites=x.favorites.map(k=>k==='Area'?'Offset plane':k);
  if(x.favorites?.length===6&&x.favorites.every(k=>shortcuts.includes(k)))favorites=x.favorites;
  for(const k in snaps)snaps[k]=!!x.snaps?.[k];
- partial=!!x.partial;eraseRadius=Math.max(3,Math.min(60,+x.radius||12));
+ partial=x.partial==='fill'?'fill':!!x.partial;eraseRadius=Math.max(3,Math.min(60,+x.radius||12));
  if(/^#[0-9a-f]{6}$/i.test(x.fill))fillInk=x.fill
 }catch{}
 function rememberTools(){
- try{localStorage.folioTools=JSON.stringify({autoFill,favorites,snaps,partial,radius:eraseRadius,fill:fillInk})}catch{}
+ try{localStorage.folioTools=JSON.stringify({followInk,autoFill,favorites,snaps,partial,radius:eraseRadius,fill:fillInk})}catch{}
 }
 function quickTool(k){
  if(k==='Undo'||k==='Redo')return undo(k==='Undo'?-1:1);
@@ -1404,6 +1422,13 @@ function quickEdit(k){
 
  changeSelection(k,true)
 }
+function fillColor(){return followInk?ink:fillInk}
+function customFill(v){followInk=false;fillInk=v;rememberTools();draw();syncFillControls()}
+function syncFillControls(){
+ for(const el of document.querySelectorAll('#fastTools input[type=color],#contextTools input[type=color]'))if(el.value!==fillColor())el.value=fillColor();
+ const link=$('#followInk');
+ if(link){link.textContent=followInk?'Pen color':'Custom';link.classList.toggle('on',followInk);link.setAttribute('aria-pressed',String(followInk))}
+}
 function quickBars(){
  const bar=$('#fastTools'),ctx=$('#contextTools'),erase=tool==='Erase';
  const off=!!(draft||arrangement||positioning||tool==='Spline'||clean);
@@ -1415,20 +1440,22 @@ function quickBars(){
   const check=document.createElement('input');check.type='checkbox';check.checked=autoFill;
   check.onchange=()=>{autoFill=check.checked;rememberTools();draw()};
   toggle.append(check,'Auto fill');bar.append(toggle);
-  const swatch=document.createElement('input');swatch.type='color';swatch.value=fillInk;swatch.title='Fill color';swatch.setAttribute('aria-label','Fill color');
-  swatch.oninput=()=>{fillInk=swatch.value;rememberTools();const c=ctx.querySelector('input[type=color]');if(c)c.value=fillInk};bar.append(swatch);
-  if(tool==='Spline')return;
+  const swatch=document.createElement('input');swatch.type='color';swatch.value=fillColor();swatch.title='Fill color';swatch.setAttribute('aria-label','Fill color');
+  swatch.oninput=()=>customFill(swatch.value);bar.append(swatch);
+  const link=action(bar,'Pen color',()=>{followInk=!followInk;rememberTools();syncFillControls();draw()});
+  link.id='followInk';link.title='Toggle between the active pen and a separate fill color';
+  if(tool==='Spline'){syncFillControls();return}
   for(const k of favorites)action(bar,k,()=>quickTool(k),k===tool?'on':'');
   action(bar,'Snap',()=>configureQuick('Snap'),enabled?'on':'');
   action(bar,'Customize',()=>configureQuick('Favorites'))
  }
- if(ctx.hidden)return;
+ syncFillControls();if(ctx.hidden)return;
  const loft=selectedLoft();
  const tag=[erase,partial,selected.size,loft?.[0].skin.id,loft?.map(s=>s.skin.cap).join(',')].join('/');
  if(ctx.dataset.key===tag)return;
  ctx.dataset.key=tag;ctx.replaceChildren();
  if(erase){
-  for(const k of [false,true])action(ctx,k?'Partial':'Whole',()=>{partial=k;rememberTools();draw()},k===partial?'on':'');
+  for(const k of [false,true,'fill'])action(ctx,k==='fill'?'Fill only':k?'Partial':'Whole',()=>{partial=k;rememberTools();draw()},k===partial?'on':'');
   if(partial){
    const size=document.createElement('input');size.type='range';size.min=3;size.max=60;size.value=eraseRadius;size.setAttribute('aria-label','Eraser radius');
    size.oninput=()=>{eraseRadius=+size.value;rememberTools()};ctx.append(size)
@@ -1436,8 +1463,8 @@ function quickBars(){
   return
  }
  if(selected.size)for(const [label,k] of [['Deselect','Clear'],['Move','Move'],['Copy','copy'],['Delete','delete'],['Mirror X','x'],['Mirror Y','y'],['Across plane','normal'],['Scale','Scale']])action(ctx,label,()=>quickEdit(k));
- const color=document.createElement('input');color.type='color';color.value=fillInk;color.title='Surface color';color.setAttribute('aria-label','Surface color');
- color.oninput=()=>{fillInk=color.value;rememberTools();bar.querySelector('input[type=color]').value=fillInk};ctx.append(color);
+ const color=document.createElement('input');color.type='color';color.value=fillColor();color.title='Surface color';color.setAttribute('aria-label','Surface color');
+ color.oninput=()=>customFill(color.value);ctx.append(color);
  if(loft){
   for(const i of [0,1]){
    const on=!!loft.find(s=>s.skin.ring===i)?.skin.cap;
@@ -1525,9 +1552,10 @@ function eraseAt(old,x){
   const s=hit(x);if(!s)return;
   detachSkin([s]);selected.delete(s);D.s=D.s.filter(t=>t!==s);return
  }
- const steps=Math.max(1,Math.ceil(hypot(...sub(x,old))/eraseRadius));
+ const steps=Math.max(1,Math.ceil(hypot(...sub(x,old))/(eraseRadius*.65)));
  for(let i=1;i<=steps;i++){
   const pos=mix(old,x,i/steps);
+  eraseFill(pos);if(partial==='fill')continue;
   D.s=D.s.flatMap(s=>{
    const pieces=splitAtDisk(s,pos,eraseRadius+s.w*S/2);
    if(pieces[0]!==s){if(s.skin)detachSkin([s]);if(selected.delete(s))for(const t of pieces)selected.add(t)}
@@ -1544,7 +1572,7 @@ function cloneSkin(t,map){
  if(!t.skin)return;
  const key='surface:'+t.skin.id;
  if(!map.has(key))map.set(key,uid());
- t.skin={...t.skin,id:map.get(key)}
+ t.skin={...t.skin,id:map.get(key),cuts:t.skin.cuts?.slice()}
 }
 function hasArea(p){
  const a=p[0],b=p.find(q=>hypot(...sub(q,a))>1e-6);
@@ -1570,7 +1598,7 @@ function commitPaths(paths){
   if(!autoFill&&!(s.freehand&&nearLoop(s)))continue;
   if(!hasArea(s.p))continue;
   closePathStroke(s);
-  if(autoFill)s.skin={id:uid(),count:1,ring:0,order:0,color:fillInk}
+  if(autoFill)s.skin={id:uid(),count:1,ring:0,order:0,color:fillColor()}
  }
  D.s.push(...paths)
 }
@@ -1583,7 +1611,7 @@ function selectedLoft(){
 function setCap(i,on){
  const group=selectedLoft();if(!group)return;
  checkpoint();
- for(const s of group)if(s.skin.ring===i)s.skin.cap=on?fillInk:null;
+ for(const s of group)if(s.skin.ring===i)s.skin.cap=on?fillColor():null;
  save();draw()
 }
 function profiles(items){
@@ -1618,7 +1646,7 @@ function makeSurface(k){
  if(group&&(k==='Fill'||k==='Unfill')){
   const ends=new Set([...selected].map(s=>s.skin.ring));
   checkpoint();
-  for(const s of group)if(ends.has(s.skin.ring))s.skin.cap=k==='Fill'?fillInk:null;
+  for(const s of group)if(ends.has(s.skin.ring))s.skin.cap=k==='Fill'?fillColor():null;
   save();draw();return
  }
  if(k==='Unfill'||k==='Remove loft'){
@@ -1631,7 +1659,7 @@ function makeSurface(k){
  rings.forEach((ring,i)=>{
   const id=loft?common:uid();
   if(ring.length===1)closePathStroke(ring[0][0]);
-  ring.forEach(([s,rev],order)=>s.skin={id,order,rev,ring:loft?i:0,count:loft?selected.size:ring.length,color:fillInk,cap:null})
+  ring.forEach(([s,rev],order)=>s.skin={id,order,rev,ring:loft?i:0,count:loft?selected.size:ring.length,color:fillColor(),cap:null})
  });
  save();draw()
 }
@@ -1645,24 +1673,74 @@ function sampleRing(p,n){
   return mix(p[j],p[(j+1)%p.length],(t-d[j])/(d[j+1]-d[j]||1))
  })
 }
-function surfaces(out,items,normal,origin){
+// Store erased ellipses in a basis anchored to three outline vertices.
+// The basis follows copying, plane transforms, mirroring and nonuniform scaling.
+function maskBasis(p,xy,skin){
+ if(!skin.basis){
+  let j=0,k=0,max=0;
+  for(let i=1;i<p.length;i++){
+   const d=hypot(...sub(p[i],p[0]));if(d>max){j=i;max=d}
+  }
+  const u=sub(p[j],p[0]);max=0;
+  for(let i=1;i<p.length;i++){
+   const d=hypot(...cross(u,sub(p[i],p[0])));if(d>max){k=i;max=d}
+  }
+  skin.basis=[j,k]
+ }
+ const [j,k]=skin.basis;
+ if(!p[j]||!p[k])return null;
+ const o=xy(p[0]),u=sub(xy(p[j]),o),v=sub(xy(p[k]),o);
+ const det=u[0]*v[1]-u[1]*v[0];
+ if(Math.abs(det)<1e-6)return null;
+ return {o,u,v,local:([x,y])=>[(v[1]*x-v[0]*y)/det,(u[0]*y-u[1]*x)/det]}
+}
+function eraseFill(pos){
+ const faces=[];
+ surfaces(faces,D.s,N,center,true);
+ faces.sort((a,b)=>b[0]-a[0]);
+ for(const [,,{p,skin}] of faces){
+  let inside=false,near=false,b=project(p.at(-1));
+  for(const q of p){
+   const a=project(q);
+   if((a[1]>pos[1])!==(b[1]>pos[1])&&pos[0]<a[0]+(pos[1]-a[1])*(b[0]-a[0])/(b[1]-a[1]))inside=!inside;
+   if(!near){
+    const d=sub(b,a),t=Math.min(1,Math.max(0,dot(sub(pos,a),d)/(dot(d,d)||1)));
+    near=hypot(...sub(pos,mix(a,b,t)))<=eraseRadius
+   }
+   b=a
+  }
+  if(!inside&&!near)continue;
+  const basis=maskBasis(p,project,skin);if(!basis)continue;
+  const {local,o}=basis;
+  const disk=[...local(sub(pos,o)),...local([eraseRadius,0]),...local([0,eraseRadius])];
+  const last=skin.cuts?.at(-1);
+  if(!last||disk.some((x,i)=>Math.abs(x-last[i])>1e-7))(skin.cuts??=[]).push(disk);
+  return
+ }
+}
+function surfaces(out,items,normal,origin,onlyFills=false){
  const groups=new Map();
  for(const s of items)if(s.skin){
   if(!groups.has(s.skin.id))groups.set(s.skin.id,[]);
   groups.get(s.skin.id).push(s)
  }
- function face(p,color,side=false){
+ function face(p,color,side=false,rim=[]){
   if(p.length<3)return;
   const z=p.reduce((sum,q)=>sum+dot(sub(q,origin),normal),0)/p.length;
-  out.push([z-1e-6,null,{p,color,side}])
+  out.push([z-1e-6,null,{p,color,side,rim,skin:rim[0]?.skin}])
  }
  for(const strokes of groups.values()){
   const {count,color}=strokes[0].skin;
   if(count!==strokes.length||!/^#[\da-f]{6}$/i.test(color))continue;
   strokes.sort((a,b)=>a.skin.order-b.skin.order);
   const [a,b]=[0,1].map(i=>strokes.filter(s=>s.skin.ring===i).flatMap(s=>s.skin.rev?s.p.slice().reverse():s.p));
-  if(!b.length){face(a,color);continue}
+  if(!b.length){face(a,color,false,strokes);continue}
   if(!a.length)continue;
+  for(const i of [0,1]){
+   const rim=strokes.filter(s=>s.skin.ring===i),cap=rim[0]?.skin.cap;
+   if(typeof cap==='string'&&/^#[0-9a-f]{6}$/i.test(cap))face(i?b:a,cap,false,rim)
+  }
+  if(onlyFills)continue;
   const n=96,A=sampleRing(a,n),B=sampleRing(b,n);
   let min=Infinity,off=0,sign=1;
   for(const dir of [1,-1])for(let k=0;k<n;k++){
@@ -1674,10 +1752,6 @@ function surfaces(out,items,normal,origin){
    if(score<min){min=score;off=k;sign=dir}
   }
   const C=A.map((_,i)=>B[(off+sign*i+n)%n]);
-  for(const i of [0,1]){
-   const cap=strokes.find(s=>s.skin.ring===i)?.skin.cap;
-   if(typeof cap==='string'&&/^#[\da-f]{6}$/i.test(cap))face(i?C:A,cap)
-  }
   for(let i=0;i<n;i++){
    const j=(i+1)%n,q=unit(cross(sub(A[j],A[i]),sub(C[i],A[i])));
    const shade=.68+.3*Math.abs(dot(q,unit([.5,.8,.4])));
@@ -1686,7 +1760,35 @@ function surfaces(out,items,normal,origin){
   }
  }
 }
-function paintFace(ctx,xy,{p,color,side}){
+function orderScene(items){
+ const limits=new Map();
+ for(const [z,s,f] of items)if(!s)for(const stroke of f.rim)limits.set(stroke,z+1e-6);
+ // Keep a fill from covering the far half of its own outline.
+ if(limits.size)for(const item of items)if(limits.has(item[1]))item[0]=Math.max(item[0],limits.get(item[1]));
+ items.sort((a,b)=>a[0]-b[0])
+}
+let maskLayer;
+function paintFace(ctx,xy,{p,color,side,skin}){
+ if(skin?.cuts?.length){
+  const basis=maskBasis(p,xy,skin);
+  if(basis){
+   const {o,u,v}=basis;
+   maskLayer??=document.createElement('canvas');
+   if(maskLayer.width!==ctx.canvas.width||maskLayer.height!==ctx.canvas.height){
+    maskLayer.width=ctx.canvas.width;maskLayer.height=ctx.canvas.height
+   }
+   const m=maskLayer.getContext('2d');
+   m.save();m.clearRect(0,0,maskLayer.width,maskLayer.height);m.setTransform(ctx.getTransform());
+   paintFace(m,xy,{p,color,side});
+   m.globalCompositeOperation='destination-out';m.fillStyle='#000';
+   m.transform(...u,...v,...o);m.beginPath();
+   for(const [x,y,a,b,c,d] of skin.cuts){
+    m.save();m.transform(a,b,c,d,x,y);m.moveTo(1,0);m.arc(0,0,1,0,2*pi);m.restore()
+   }
+   m.fill();m.restore();
+   ctx.save();ctx.resetTransform();ctx.filter='none';ctx.shadowBlur=0;ctx.globalAlpha=1;ctx.drawImage(maskLayer,0,0);ctx.restore();return
+  }
+ }
  ctx.save();ctx.filter='none';ctx.shadowBlur=0;ctx.globalAlpha=1;
  ctx.fillStyle=ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(...xy(p[0]));
  for(let j=1;j<p.length;j++)ctx.lineTo(...xy(p[j]));
@@ -1694,7 +1796,16 @@ function paintFace(ctx,xy,{p,color,side}){
 }
 
 function checkpoint(){historyBack.push(typeof structuredClone==="function"?structuredClone(D):JSON.parse(JSON.stringify(D)));if(historyBack.length>25)historyBack.shift();forward=[]}
-function undo(dir){if(arrangement){hide();return}if(anchors.length){if(dir<0)anchors.pop();draw();return}if(draft){choose('Pen');return}let [a,b]=dir<0?[historyBack,forward]:[forward,historyBack];if(a.length){b.push(D);let prev=a.pop();D=prev.append?{...D,s:D.s.slice(0,-prev.append),planes:D.planes.map(p=>p.slice()),images:D.images.slice()}:prev;selected.clear();save();if(!penOpen())hide();draw()}}
+function interruptInk(){
+ if(booxWanted){pauseBoox();resumeBoox()}
+ if(!fwBridge)return;
+ clearTimeout(fwTimer);clearTimeout(depthTimer);fwDirty=false;fwPen=null;
+ clearTimeout(resumeInkTimer);
+ resumeInkTimer=setTimeout(()=>{resumeInkTimer=0;fwSync()},180);
+ fwSync();draw();
+ requestAnimationFrame(()=>fwBridge.inkFrame?.())
+}
+function undo(dir){interruptInk();if(arrangement){hide();return}if(anchors.length){if(dir<0)anchors.pop();draw();return}if(draft){choose('Pen');return}let [a,b]=dir<0?[historyBack,forward]:[forward,historyBack];if(a.length){b.push(D);let prev=a.pop();D=prev.append?{...D,s:D.s.slice(0,-prev.append),planes:D.planes.map(p=>p.slice()),images:D.images.slice()}:prev;selected.clear();save();if(!penOpen())hide();draw()}}
 function stroke(p,q){return {p,q,kind:tool,w:brushSize,color:ink,pattern,freehand:tool==='Pen'||tool==='Curve'}}
 function preview(){let {pts,q}=active,a=pts[0],b=pts.at(-1),p=pts;
 if(tool==='Spline'){tmp=splineStrokes([...anchors,b]);return}
