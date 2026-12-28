@@ -798,7 +798,7 @@ for(let [k,d] of Object.entries(paths)){
  button.onclick=()=>k==='Curve'?panel('Curve'):choose(k);
  $('nav').append(button)
 }
-function choose(k){waitingRim=false;if(k==='Plane')onSurface=false;buildingGuide=false;axisPick=null;measured=[];measureShape=false;inspected=null;if(active?.scaling||active?.reading)active=null;$('#snapHint').hidden=true;if(booxWanted){pauseBoox();resumeBoox()}if(active?.fast||active?.lasso||active?.cutting){clearLive();active=null;fingers.clear()}if(k==='Shapes'){panel('Shapes');return}resetPoints();draft=null;$('#tilt').hidden=true;tool=k;fastInput();if(!penOpen())hide();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tool===(shapes.includes(k)?'Shapes':steps[k]?'Curve':k)));draw()}
+function choose(k){endHover();waitingRim=false;if(k==='Plane')onSurface=false;buildingGuide=false;axisPick=null;measured=[];measureShape=false;inspected=null;if(active?.scaling||active?.reading)active=null;$('#snapHint').hidden=true;if(booxWanted){pauseBoox();resumeBoox()}if(active?.fast||active?.lasso||active?.cutting){clearLive();active=null;fingers.clear()}if(k==='Shapes'){panel('Shapes');return}resetPoints();draft=null;$('#tilt').hidden=true;tool=k;fastInput();if(!penOpen())hide();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tool===(shapes.includes(k)?'Shapes':steps[k]?'Curve':k)));draw()}
 function hide(){if(arrangement)cancelArray();$('aside').hidden=true}
 function project(p){return [W*.55+cameraDepth(p,center,R)*S,H*.5-cameraDepth(p,center,U)*S]}
 function delta(x,y){return add(mul(R,x/S),mul(U,-y/S))}
@@ -1062,7 +1062,7 @@ $('#labelToggle').classList.toggle('on',planeLabels);$('#labelToggle').setAttrib
 $('#splineActions').hidden=tool!=='Spline';$('#finishSpline').disabled=anchors.length<2;
 if(tool==='Spline'&&!active)tmp=clean?[]:splineStrokes(anchors);
 $('#plane').textContent=name+' ▾';$('#mirror').classList.toggle('on',sym);
-$('#note').textContent=tool==='Plane'?(edge?'Tap Normal to start a plane':'Drag a line on the grid · Set angle next'):tool==='Orbit'?'Drag to orbit · Two fingers to pan and zoom':tool==='Select'?selected.size+' selected / Drag to add, tap to toggle':tool==='Move'||tool==='Liquify'?(depth?'Drag vertically for depth':'Drag along plane · Edit for depth'):edge?'Plane is edge-on · Tap Normal':tool+'  /  '+brushSize+'  ·  '+D.s.length+' strokes';
+$('#note').textContent=tool==='Plane'?(edge?'Tap Normal to start a plane':'Drag a line on the grid · Set angle next'):tool==='Orbit'?'Drag to orbit · Two fingers to pan and zoom':tool==='Select'?selected.size+' selected / Hover to preview, tap to toggle, drag to add':tool==='Move'||tool==='Liquify'?(depth?'Drag vertically for depth':'Drag from a snap point · Edit for depth'):edge?'Plane is edge-on · Tap Normal':tool+'  /  '+brushSize+'  ·  '+D.s.length+' strokes';
 for(let im of D.images){if(!visibleInk(im))continue;if(!clean&&positioning?.image===im)im={...im,o:positioning.at};let img=cache.get(im.src);if(!img){img=new Image;img.onload=draw;img.src=im.src;cache.set(im.src,img)}if(img.naturalWidth){let [x,y]=project(im.o),[a,b]=project(add(im.o,im.u)),[d,e]=project(add(im.o,im.v));g.save();g.transform(a-x,b-y,d-x,e-y,x,y);g.globalAlpha=im.alpha*alphaFor(im);g.drawImage(img,-.5,-.5,1,1);g.restore()}}
 if(!onSurface&&!clean&&P()[4]&&(grid||sym))guideGrid();else if(!onSurface&&!clean&&!edge&&(grid||sym)){g.save();for(let [a,b] of [[u,v],[v,u]])for(let i=-10;i<=10;i++){let m=sym&&a===u&&!i;if(!grid&&!m)continue;let q=add(o,mul(a,i*22));g.strokeStyle=m?'#222':i?'#dededa':'#aaa';g.lineWidth=m?2:1;g.setLineDash(i?[2,6]:[6,5]);line(add(q,mul(b,-220)),add(q,mul(b,220)))}g.restore()}
 if(!clean&&planeLabels&&!draft)labelPlanes();
@@ -1927,16 +1927,16 @@ function quickBars(){
  for(const k of (loft?['Fill','Unfill']:['Fill','Unfill','Loft','Close loop']))action(ctx,k,()=>makeSurface(k))
 }
 
-function snapPoint(screen,start){
- const p=point(screen),hint=$('#snapHint');hint.hidden=true;
- if(onSurface||P()[4]||!(steps[tool]||shapes.includes(tool)||tool==='Line'||tool==='Plane')||!Object.values(snaps).some(Boolean))return p;
+function snapPoint(screen,start,mode="",raw=null){
+ const p=raw||point(screen),hint=$('#snapHint');hint.hidden=true;
+ if((!mode&&onSurface)||P()[4]||!(mode||steps[tool]||shapes.includes(tool)||tool==='Line'||tool==='Plane')||!Object.values(snaps).some(Boolean))return p;
  const [,o,u,v]=P(),normal=unit(cross(u,v));
  let best=13,target=null,kind='';
  function check(q,type){
   const [x,y]=project(q),dist=hypot(screen[0]-x,screen[1]-y)+(type==='Edge'?3:0);
   if(dist<best){best=dist;target=q;kind=type}
  }
- if(snaps.Points||snaps.Edges)for(const s of D.s){if(!visibleInk(s))continue;
+ if(snaps.Points||snaps.Edges)for(const s of D.s){if(!visibleInk(s)||!s.p.length||(mode&&selected.has(s)!==(mode==="grab")))continue;
   const pts=s.p;
   let a=planeProject(pts[0],o,normal);
   if(snaps.Points)check(a,'Point');
@@ -1952,7 +1952,7 @@ function snapPoint(screen,start){
    a=b
   }
  }
- if(!target&&start&&['Line','Plane'].includes(tool)){
+ if(!target&&start&&(mode==='move'||['Line','Plane'].includes(tool))){
   const d=sub(p,start);
   for(const [label,axis] of [['Horizontal',u],['Vertical',v]]){
    if(!snaps[label]||Math.abs(dot(axis,d))*S<5)continue;
@@ -1965,6 +1965,18 @@ function snapPoint(screen,start){
  if(!target)return p;
  const [x,y]=project(target);hint.style.left=x+'px';hint.style.top=y+'px';hint.dataset.kind=kind;hint.hidden=false;
  return target
+}
+function moveDelta(x,d){
+ const n=unit(cross(P()[2],P()[3]));
+ if(P()[4]||Math.abs(dot(n,N))<.04||!Object.values(snaps).some(Boolean))return moveOnGuide(d,n,N);
+ const a=active;
+ if(!a.grab){a.grab=snapPoint(a.start,null,'grab');a.applied=[0,0,0]}
+ const travel=sub(x,a.start),raw=add(a.grab,moveOnGuide(delta(...travel),n,N));
+ let next=raw;
+ if(hypot(...travel)>2)next=snapPoint(project(raw),a.grab,'move',raw);
+ else $('#snapHint').hidden=true;
+ const total=sub(next,a.grab),step=sub(total,a.applied);
+ a.applied=total;return step
 }
 function splitAtDisk(s,xy,r,index=null){
  let parts=[],path=[],pressure=[],cut=false;
@@ -2642,10 +2654,38 @@ function lassoMatches(loop){
  if(groups.size)for(let stroke of D.s)if(editable(stroke)&&groups.has(stroke.group))hits.add(stroke);
  return hits
 }
-function finishLasso(loop){
+let hovered=null,hoverFrame=0,hoverXY=null;
+function endHover(){
+ if(hoverFrame)cancelAnimationFrame(hoverFrame);
+ hoverFrame=0;hoverXY=null;
+ if(hovered){hovered=null;clearLive()}
+}
+function previewPick(x){
+ hoverXY=x;
+ if(hoverFrame)return;
+ hoverFrame=requestAnimationFrame(()=>{
+  hoverFrame=0;
+  if(tool!=='Select'||active||fingers.size||waitingRim||arrangement||!hoverXY)return endHover();
+  const s=hit(hoverXY);
+  if(s===hovered)return;
+  clearLive();hovered=s;if(!s)return;
+  lg.save();lg.lineCap=lg.lineJoin='round';
+  for(const t of D.s)if(t===s||(s.group&&s.group===t.group&&editable(t))){
+   lg.beginPath();lg.moveTo(...project(t.p[0]));
+   for(const p of t.p)lg.lineTo(...project(p));
+   for(const [extra,color] of [[7,'white'],[4,'#121212'],[0,'#0084bc']]){
+    lg.strokeStyle=color;lg.lineWidth=Math.max(2,t.w*S)+extra;lg.stroke()
+   }
+  }
+  lg.restore()
+ })
+}
+c.onpointerleave=endHover;
+window.addEventListener('blur',endHover);
+function finishLasso(loop,pick){
  let x=loop[0];
  if(loop.every(p=>hypot(...sub(p,x))<7)){
-  let s=hit(x);
+  let s=pick;
   if(!s){selected.clear();return}
   const remove=selected.has(s);
   for(let t of D.s.filter(editable))if(t===s||s.group&&t.group===s.group)remove?selected.delete(t):selected.add(t)
@@ -2661,14 +2701,25 @@ function traceLasso(e,x){
  lg.setLineDash([6,4]);lg.lineWidth=1.7;lg.strokeStyle='#151515';lg.stroke();lg.restore()
 }
 function hit(x){
- if(onSurface&&tool==='Select'){
-  const index=surfaceIndex();let best=14,mark;
-  for(const s of D.s)if(s.draped&&editable(s))for(const p of s.p){
-   const d=hypot(...sub(project(p),x));if(d<best&&visibleMark(index,p)){best=d;mark=s}
+ const fine=tool==='Select',surface=fine&&onSurface;
+ let index,best=15,res,front=15,mark;
+ for(const s of D.s){
+  if(!editable(s)||!s.p.length)continue;
+  const draped=surface&&s.draped;
+  let a=project(s.p[0]);
+  for(let i=s.p.length===1?0:1;i<s.p.length;i++){
+   const b=project(s.p[i]),dx=b[0]-a[0],dy=b[1]-a[1],u=x[0]-a[0],v=x[1]-a[1];
+   const t=Math.max(0,Math.min(1,(u*dx+v*dy)/(dx*dx+dy*dy||1)));
+   const dist=hypot(u-dx*t,v-dy*t),gap=dist-s.w*S/2;
+   const score=fine?Math.max(0,gap)+Math.min(1,dist*.025):gap;
+   a=b;
+   if(draped){
+    if(score<front&&visibleMark(index??=surfaceIndex(),mix(s.p[Math.max(0,i-1)],s.p[i],t))){front=score;mark=s}
+   }else if(score<best){best=score;res=s}
   }
-  if(mark)return mark
  }
- let best=15,res;for(let s of D.s.filter(editable))for(let i=1;i<s.p.length;i++){let a=project(s.p[i-1]),d=sub(project(s.p[i]),a),t=Math.max(0,Math.min(1,dot(sub(x,a),d)/(dot(d,d)||1))),r=hypot(...sub(x,add(a,mul(d,t))))-s.w*S/2;if(r<best){res=s;best=r}}return res}
+ return mark||res
+}
 let fingers=new Map(),xy=e=>[e.offsetX,e.offsetY],force=e=>{
  if(e.pointerType!=='pen')return 1;
  let last=active?.q?.at(-1);
@@ -2676,7 +2727,7 @@ let fingers=new Map(),xy=e=>[e.offsetX,e.offsetY],force=e=>{
  let raw=Math.max(minWidth/100,1+pressure/100*(1.8*e.pressure-.9));
  return last==null?raw:last+(raw-last)*(raw<last ? .14 : .47)
 };
-c.onpointerdown=e=>{
+c.onpointerdown=e=>{endHover();
 if(arrangement){if(arrangement.pick)arrayPick(xy(e));else if(!$('aside').hidden)arrayView(false);return}
 if(!penOpen()&&($('aside').hidden||$('aside h3').textContent!=='Ink'))hide();
 if(e.pointerType==='touch'&&active?.pen)return;
@@ -2701,7 +2752,7 @@ if(tool==='Measure'){
 }
 if(onSurface&&tool==='Erase'&&brushCut){surfaceBrush(x,e);return}
 if(tool==='Pen'&&eink&&!recording){beginFast(e,x);return}
-if(tool==='Select'){active={lasso:[x],pen:e.pointerType==='pen',id:e.pointerId};return}
+if(tool==='Select'){active={pick:hit(x),lasso:[x],pen:e.pointerType==='pen',id:e.pointerId};return}
 if(tool==='Move'&&!selected.size){let s=hit(x);if(!s)return;D.s.filter(t=>editable(t)&&(t===s||s.group&&s.group===t.group)).forEach(t=>selected.add(t))}
 if(!buildingGuide&&!steps[tool]&&tool!=='Orbit'&&tool!=='Plane')checkpoint();active={pen:e.pointerType==='pen',start:x,last:x,pts:[snapPoint(x,anchors.at(-1))],q:[force(e)]};if(tool==='Erase'||steps[tool])move(e);draw()};
 function move(e){if(!fingers.has(e.pointerId))return;let x=xy(e),old=fingers.get(e.pointerId);fingers.set(e.pointerId,x);
@@ -2714,12 +2765,13 @@ if(!active&&e.pointerType==='touch'&&(stylus||draft)){
  let [dx,dy]=sub(x,old);view(add(R,mul(N,dx*.009)),sub(U,mul(N,dy*.009)));return
 }
 if(!active)return;if(active.fast){active.last=x;fastPoint(point(x),force(e));return}let [dx,dy]=sub(x,active.last),d=depth?mul(N,-dy/S):delta(dx,dy);active.last=x;
-if(tool==='Move'&&!depth)d=moveOnGuide(d,unit(cross(P()[2],P()[3])),N);
+if(tool==='Move'&&!depth)d=moveDelta(x,d);
 if(tool==='Orbit')view(add(R,mul(N,dx*.009)),sub(U,mul(N,dy*.009)));
 else if(tool==='Erase')eraseAt(old,x);
 else if(tool==='Move'||tool==='Liquify'){meshMotion();for(let s of D.s)if(editable(s)&&(selected.has(s)||!selected.size))s.p=s.p.map(p=>add(p,mul(d,tool==='Move'?1:Math.max(0,1-hypot(...sub(project(p),old))/radius)**2)))}
 else if(tool==='Plane')active.planeEnd=snapPoint(x,active.pts[0]);else {active.pts.push(snapPoint(x,steps[tool]?anchors.at(-1):active.pts[0]));active.q.push(force(e));preview()}draw()}
 c.onpointermove=e=>{
+ if(tool==='Select'&&e.pointerType==='pen'&&!e.buttons&&!e.pressure&&!active&&!fingers.size){previewPick(xy(e));return}
  if(active?.fast&&e.pointerType==='pen'&&fingers.has(e.pointerId)){
   let samples=e.getCoalescedEvents?.();
   if(samples?.length>1){
@@ -2738,7 +2790,7 @@ c.onpointerup=e=>{
   fingers.delete(e.pointerId);return
  }
  if(active?.lasso){
-  if(e.pointerId===active.id){traceLasso(e,xy(e));let loop=active.lasso;active=null;clearLive();finishLasso(loop);draw()}
+  if(e.pointerId===active.id){traceLasso(e,xy(e));let loop=active.lasso,pick=active.pick;active=null;clearLive();finishLasso(loop,pick);draw()}
   fingers.delete(e.pointerId);return
  }
  if(active?.scaling||active?.reading){
@@ -2774,7 +2826,7 @@ c.onpointerup=e=>{
 };
 for(const type of ['pointerup','pointercancel','lostpointercapture'])c.addEventListener(type,finishNav,true);
 window.addEventListener('blur',clearNav);
-c.onpointercancel=e=>{$('#snapHint').hidden=true;if(!fingers.delete(e.pointerId))return;if(active?.fast||active?.lasso||active?.cutting)clearLive();active=null;tmp=[];draw()};c.onwheel=e=>zoom(Math.exp(-e.deltaY*.001));
+c.onpointercancel=e=>{endHover();$('#snapHint').hidden=true;if(!fingers.delete(e.pointerId))return;if(active?.fast||active?.lasso||active?.cutting)clearLive();active=null;tmp=[];draw()};c.onwheel=e=>zoom(Math.exp(-e.deltaY*.001));
 function panel(k){waitingRim=false;if(k==='Planes')onSurface=false;if(buildingGuide){buildingGuide=false;resetPoints()}axisPick=null;$('#layerPanel').hidden=true;if(arrangement)cancelArray();if(draft)choose('Pen');
 let btn=(name,fn)=>'<button onclick="'+fn+'">'+name+'</button>',slider=(name,key,val,max,min=0)=>'<label>'+name+'<input type=range min="'+min+'" max="'+max+'" value="'+val+'" oninput="'+key+'=+this.value;draw()"></label>',check=(name,key,val)=>'<label>'+name+'<input type=checkbox '+(val?'checked':'')+' onchange="'+key+'=this.checked;draw()"></label>';
 $('aside').hidden=false;$('aside h3').textContent=k==='Palette'?'Pen presets':k==='Curve'?'Curves':k;
