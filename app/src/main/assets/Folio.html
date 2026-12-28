@@ -1927,16 +1927,16 @@ function quickBars(){
  for(const k of (loft?['Fill','Unfill']:['Fill','Unfill','Loft','Close loop']))action(ctx,k,()=>makeSurface(k))
 }
 
-function snapPoint(screen,start,mode="",raw=null){
- const p=raw||point(screen),hint=$('#snapHint');hint.hidden=true;
- if((!mode&&onSurface)||P()[4]||!(mode||steps[tool]||shapes.includes(tool)||tool==='Line'||tool==='Plane')||!Object.values(snaps).some(Boolean))return p;
+function snapPoint(screen,start){
+ const p=point(screen),hint=$('#snapHint');hint.hidden=true;
+ if(onSurface||P()[4]||!(steps[tool]||shapes.includes(tool)||tool==='Line'||tool==='Plane')||!Object.values(snaps).some(Boolean))return p;
  const [,o,u,v]=P(),normal=unit(cross(u,v));
  let best=13,target=null,kind='';
  function check(q,type){
   const [x,y]=project(q),dist=hypot(screen[0]-x,screen[1]-y)+(type==='Edge'?3:0);
   if(dist<best){best=dist;target=q;kind=type}
  }
- if(snaps.Points||snaps.Edges)for(const s of D.s){if(!visibleInk(s)||!s.p.length||(mode&&selected.has(s)!==(mode==="grab")))continue;
+ if(snaps.Points||snaps.Edges)for(const s of D.s){if(!visibleInk(s)||!s.p.length)continue;
   const pts=s.p;
   let a=planeProject(pts[0],o,normal);
   if(snaps.Points)check(a,'Point');
@@ -1952,7 +1952,7 @@ function snapPoint(screen,start,mode="",raw=null){
    a=b
   }
  }
- if(!target&&start&&(mode==='move'||['Line','Plane'].includes(tool))){
+ if(!target&&start&&['Line','Plane'].includes(tool)){
   const d=sub(p,start);
   for(const [label,axis] of [['Horizontal',u],['Vertical',v]]){
    if(!snaps[label]||Math.abs(dot(axis,d))*S<5)continue;
@@ -1966,17 +1966,80 @@ function snapPoint(screen,start,mode="",raw=null){
  const [x,y]=project(target);hint.style.left=x+'px';hint.style.top=y+'px';hint.dataset.kind=kind;hint.hidden=false;
  return target
 }
+// Cache fixed targets once per drag. Only the translation depends on the pointer.
+function moveFeatures(n){
+ const source=[],bins=new Map(),long=[],o=P()[1],bin=x=>Math.floor(x/40);
+ function index(q,b){
+  const [x,y]=project(q.p),[u,v]=b?project(b):[x,y];
+  const item={...q,x,y,b,u,v};
+  const left=bin(Math.min(x,u)-16),right=bin(Math.max(x,u)+16),
+        top=bin(Math.min(y,v)-16),bottom=bin(Math.max(y,v)+16);
+  if((right-left+1)*(bottom-top+1)>100){long.push(item);return}
+  for(let i=left;i<=right;i++)for(let j=top;j<=bottom;j++){
+   const key=i+','+j;if(!bins.has(key))bins.set(key,[]);
+   bins.get(key).push(item)
+  }
+ }
+ for(const s of D.s){
+  if(!visibleInk(s)||!s.p.length)continue;
+  const moving=selected.has(s);
+  if(moving&&!editable(s))continue;
+  const p=s.p.map(q=>planeProject(q,o,n)),last=p.length-1;
+  function anchor(q,center=false){
+   if(moving)source.push({p:q,center});
+   else if(snaps.Points)index({p:q,center})
+  }
+  const round=['Circle','Ellipse'].includes(s.kind);
+  if((round||['Rectangle','Square'].includes(s.kind))&&last>=4)
+   anchor(mix(p[0],p[Math.floor(last/2)],.5),true);
+  anchor(p[0]);
+  for(let i=1;i<=last;i++){
+   if(i===last||(round&&i%36===0)||(!round&&!s.freehand&&dot(unit(sub(p[i],p[i-1])),unit(sub(p[i+1],p[i])))<.97))anchor(p[i]);
+   if(!moving&&snaps.Edges)index({p:p[i-1]},p[i])
+  }
+ }
+ return {source,near:(x,y)=>bins.get(bin(x)+','+bin(y))||[],long}
+}
 function moveDelta(x,d){
- const n=unit(cross(P()[2],P()[3]));
+ const [,o,u,v]=P(),n=unit(cross(u,v));
  if(P()[4]||Math.abs(dot(n,N))<.04||!Object.values(snaps).some(Boolean))return moveOnGuide(d,n,N);
- const a=active;
- if(!a.grab){a.grab=snapPoint(a.start,null,'grab');a.applied=[0,0,0]}
- const travel=sub(x,a.start),raw=add(a.grab,moveOnGuide(delta(...travel),n,N));
- let next=raw;
- if(hypot(...travel)>2)next=snapPoint(project(raw),a.grab,'move',raw);
- else $('#snapHint').hidden=true;
- const total=sub(next,a.grab),step=sub(total,a.applied);
- a.applied=total;return step
+ const a=active,hint=$('#snapHint'),travel=sub(x,a.start);
+ const raw=moveOnGuide(delta(...travel),n,N);
+ hint.hidden=true;
+ if(!a.features){a.features=moveFeatures(n);a.applied=[0,0,0]}
+ const {source,near,long}=a.features;
+ let total=raw,best=Infinity,target,label;
+ if(hypot(...travel)>2){
+  if(snaps.Points||snaps.Edges)for(const anchor of source){
+   const q=add(anchor.p,raw),[sx,sy]=project(q);
+   function check(t){
+    let dx=t.x-sx,dy=t.y-sy,k=0;
+    const centers=anchor.center&&t.center;
+    if(t.b){
+     const ex=t.u-t.x,ey=t.v-t.y;
+     k=Math.max(0,Math.min(1,-(dx*ex+dy*ey)/(ex*ex+ey*ey||1)));
+     dx+=k*ex;dy+=k*ey
+    }
+    const dist=hypot(dx,dy),score=dist+(centers?-20:t.b?3:0);
+    if(dist>=(centers?16:t.b?10:13)||score>=best)return;
+    best=score;target=t.b?mix(t.p,t.b,k):t.p;
+    total=sub(target,anchor.p);
+    label=centers?'Center to center':t.b?'Edge':t.center?'Center':'Point'
+   }
+   near(sx,sy).forEach(check);long.forEach(check)
+  }
+  if(!target&&source.length)for(const [key,axis] of [['Horizontal',u],['Vertical',v]]){
+   if(!snaps[key]||Math.abs(dot(axis,raw))*S<5)continue;
+   const along=mul(axis,dot(axis,raw));
+   if(hypot(...sub(along,raw))<=Math.max(7/S,.08*hypot(...raw))){
+    total=along;target=add(source[0].p,total);label=key;break
+   }
+  }
+ }
+ if(target){
+  const [sx,sy]=project(target);hint.style.left=sx+'px';hint.style.top=sy+'px';hint.dataset.kind=label;hint.hidden=false
+ }
+ const step=sub(total,a.applied);a.applied=total;return step
 }
 function splitAtDisk(s,xy,r,index=null){
  let parts=[],path=[],pressure=[],cut=false;
