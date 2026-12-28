@@ -1355,6 +1355,16 @@ async function bootShelf(){
    // Bring forward drawings previously saved while IndexedDB was unavailable.
    let oldKeys=[];try{oldKeys=Object.keys(localStorage).filter(k=>k.startsWith('folio2.'))}catch{}
    for(const k of oldKeys){
+    if(k.startsWith('folio2.data.card:')){
+     try{
+      const card=JSON.parse(localStorage[k]),key='part:'+card.id,part=JSON.parse(localStorage['folio2.data.'+key]);
+      if(part?.s?.length){
+       await writeShelf([['data',key,part],['data','card:'+card.id,card]]);
+       localStorage.removeItem(k);localStorage.removeItem('folio2.data.'+key)
+      }
+     }catch{}
+     continue
+    }
     if(!k.startsWith('folio2.books.')&&!k.startsWith('folio2.folders.'))continue;
     let row;try{row=JSON.parse(localStorage[k])}catch{continue}
     if(!shelfRows([row]).length)continue;
@@ -1824,7 +1834,7 @@ function guideGrid(){
 function wrapPreview(s){
  return P()[4]?{...s,p:s.p.map(wrapPoint)}:s
 }
-function quickEdit(k){if(k==='Surface')return surfaceMenu();
+function quickEdit(k){if(k==='Objects')return objectLibrary();if(k==='Surface')return surfaceMenu();
  if(k==="Revolve")return revolveMenu();if(k==="Layers")return toggleLayers(true);
  if(k==='Clear'){selected.clear();hide();draw();return}
  if(k==='Scale'){if(anchors.length)return alert('Finish the current curve first.');hide();choose('Scale');if(Math.abs(dot(cross(P()[2],P()[3]),N))<.04)face();return}
@@ -1910,7 +1920,7 @@ function quickBars(){
   }
   return
  }
- if(selected.size)for(const [label,k] of [['Deselect','Clear'],['Move','Move'],['Scale','Scale'],['Surface','Surface'],['Patterns','Patterns'],['Revolve','Revolve'],['Layers','Layers'],['Measure','Measure'],['Copy','copy'],['Delete','delete'],['Mirror X','x'],['Mirror Y','y'],['Across plane','normal']])action(ctx,label,()=>quickEdit(k));
+ if(selected.size)for(const [label,k] of [['Deselect','Clear'],['Move','Move'],['Scale','Scale'],['Surface','Surface'],['Patterns','Patterns'],['Save object','Objects'],['Revolve','Revolve'],['Layers','Layers'],['Measure','Measure'],['Copy','copy'],['Delete','delete'],['Mirror X','x'],['Mirror Y','y'],['Across plane','normal']])action(ctx,label,()=>quickEdit(k));
  const color=document.createElement('input');color.type='color';color.value=fillColor();color.title='Surface color';color.setAttribute('aria-label','Surface color');
  color.oninput=()=>customFill(color.value);ctx.append(color);
  if(loft){
@@ -2901,9 +2911,9 @@ Scale:'<p>Display units</p>'+Object.keys(factors).map(u=>btn((units===u?'✓ ':'
 Ink:fwSettings()+(window.BooxInk&&!rapidOn?btn(booxWanted?'Stop BOOX pen':'Start BOOX pen',booxWanted?'leaveBoox();hide()':'startBoox()')+booxInfo()+'<p>Use solid Pen in the center. Android uses the low-latency preview on supported devices. Turn it off if ink flickers or disappears. Counts can overlap.</p>':'')+'<label>Fast pen (Android)<input type=checkbox '+(fastStylus?'checked':'')+' onchange="fastStylus=this.checked;fastInput();prefs()"></label><p>With E-ink mode on, request unbuffered pen input and hide the length readout while writing. Turn off if strokes become jittery.</p><label>Stylus draws · Fingers navigate<input type=checkbox '+(stylus?'checked':'')+' onchange="stylus=this.checked;prefs()"></label><p>One finger orbits. Two fingers pan and pinch to zoom. Turn off to draw with touch.</p>'+slider('Width','brushSize',brushSize,24,1)+slider('Pressure','pressure',pressure,100)+'<label>Min. width <output id=minLabel>'+minWidth+'%</output><input type=range min=10 max=100 value="'+minWidth+'" oninput="minWidth=+this.value;document.querySelector(&quot;#minLabel&quot;).value=minWidth+&quot;%&quot;;prefs()"></label>'+'<label>Color<input type=color value="'+ink+'" onchange="recolor(this.value)"></label>'+['Solid','Dash','Dots'].map(n=>btn((pattern===n?'✓ ':'')+n,"pattern='"+n+"';panel('Ink')")).join('')+'<label>Even spacing on screen<input type=checkbox '+(screenPattern?'checked':'')+' onchange="screenPattern=this.checked;prefs();draw()"></label><label>Pressure on dashes and dots<input type=checkbox '+(patternPressure?'checked':'')+' onchange="patternPressure=this.checked;prefs();draw()"></label><p>For patterned pen strokes, screen spacing adjusts as you orbit. Turn it off to keep marks fixed in 3D. Solid ink always uses the pressure slider.</p><p>Curve smooths a freehand gesture. Mirror reflects across the active plane’s vertical axis.</p>',
 Planes:btn('Draw plane',"choose('Plane')")+btn('Freehand plane','beginCurtain(false)')+btn('3-point plane','beginCurtain(true)')+'<p>On a flat plane, draw a path or tap two ends and a point on the arc. The curved guide extends perpendicular to the plane and continues straight past both ends.</p><label>Names on canvas<input type=checkbox '+(planeLabels?'checked':'')+' onchange="planeLabels=this.checked;prefs();draw()"></label><p>Tap a plane to face it.</p>'+D.planes.map((p,i)=>'<div class=planeRow>'+btn((i===D.i?'✓ ':'')+escapeName(p[0]),'D.i='+i+';face();save()')+btn('Rename','editName('+i+')')+(D.planes.length>1?btn('Delete','removePlane('+i+')'):'')+'</div>').join('')+'<hr>'+btn('From view','newPlane()')+'<p>Drag a line on the grid. The new plane starts edge-on, extending along your view. Adjust the angle or tap Draw here to start. Camera restores the original angle.</p>'+btn('Offset plane','planeForm(false)')+btn('Between planes','planeForm(true)')+btn('Import image',"panel('Images')")+check('Show grid','grid',grid),
 Scene:'<label>E-ink mode<input type=checkbox '+(eink?'checked':'')+' onchange="eink=this.checked;fastInput();draw()"></label>'+check('Guide grid','grid',grid)+'<p>Turn off E-ink to preview depth lighting, glow and focus.</p>'+slider('Lighting','light',light,100)+slider('Glow','glow',glow,18)+slider('Depth blur','blur',blur,10)+btn('Camera overlay','camera()')+btn('Stop camera','stopCam()')+'<p>Two fingers pan and zoom. Orbit rotates the sketch. Fit returns to the angled view.</p>'+btn('Load camera sketch','example()'),
-Edit:btn('Revolve','revolveMenu()')+btn('Layers','toggleLayers(true)')+'<div id=selActions>'+btn('Copy',"changeSelection('copy')")+btn('Delete',"changeSelection('delete')")+btn('Mirror X',"changeSelection('x')")+btn('Mirror Y',"changeSelection('y')")+btn('Mirror across plane',"changeSelection('normal')")+'</div><p>X and Y flip the selection around its center along the active plane axes. Across plane reflects it through '+escapeName(P()[0])+'.</p>'+btn('Linear pattern',"startArray(false)")+btn('Circular pattern',"startArray(true)")+'<p>'+selected.size+' strokes selected. Lasso adds enclosed and crossing strokes. Tap a stroke to toggle, or tap empty space to clear.</p>'+btn('All',"selected=new Set(D.s.filter(editable));panel('Edit');draw()")+btn('Clear',"selected.clear();panel('Edit');draw()")+btn('Group',"edit('group')")+btn('Ungroup',"edit('ungroup')")+btn('Rotate 15°',"edit('rotate')")+btn('Larger',"edit('up')")+btn('Smaller',"edit('down')")+'<hr>'+check('Move in depth','depth',depth)+slider('Liquify radius','radius',radius,180,10)+'<p>Liquify affects selected strokes, or all strokes when none are selected.</p>'+btn('Remove last image','checkpoint();D.images.pop();save();draw()'),
+Edit:btn('Objects · Save / insert','objectLibrary()')+btn('Revolve','revolveMenu()')+btn('Layers','toggleLayers(true)')+'<div id=selActions>'+btn('Copy',"changeSelection('copy')")+btn('Delete',"changeSelection('delete')")+btn('Mirror X',"changeSelection('x')")+btn('Mirror Y',"changeSelection('y')")+btn('Mirror across plane',"changeSelection('normal')")+'</div><p>X and Y flip the selection around its center along the active plane axes. Across plane reflects it through '+escapeName(P()[0])+'.</p>'+btn('Linear pattern',"startArray(false)")+btn('Circular pattern',"startArray(true)")+'<p>'+selected.size+' strokes selected. Lasso adds enclosed and crossing strokes. Tap a stroke to toggle, or tap empty space to clear.</p>'+btn('All',"selected=new Set(D.s.filter(editable));panel('Edit');draw()")+btn('Clear',"selected.clear();panel('Edit');draw()")+btn('Group',"edit('group')")+btn('Ungroup',"edit('ungroup')")+btn('Rotate 15°',"edit('rotate')")+btn('Larger',"edit('up')")+btn('Smaller',"edit('down')")+'<hr>'+check('Move in depth','depth',depth)+slider('Liquify radius','radius',radius,180,10)+'<p>Liquify affects selected strokes, or all strokes when none are selected.</p>'+btn('Remove last image','checkpoint();D.images.pop();save();draw()'),
 Images:imagesMenu(),
-File:btn('Import / move image',"panel('Images')")+btn('Home','goHome()')+btn('New sketch','editItem(false)')+btn('Save project',"download(JSON.stringify(D),current.name+'.json')")+'<p>Open project, reference image or OBJ</p><input type=file accept=".json,.obj,image/*" onchange="importFile(this.files[0])"><hr>'+btn('PNG','png()')+btn('OBJ','model(false)')+btn('glTF','model(true)')+btn('Turntable','record(true)')+btn('Record view','record(false)')+'<p>Video captures six seconds. OBJ and glTF include strokes and surface meshes with cutouts.</p>'
+File:btn('Objects · Save / insert','objectLibrary()')+btn('Import / move image',"panel('Images')")+btn('Home','goHome()')+btn('New sketch','editItem(false)')+btn('Save project',"download(JSON.stringify(D),current.name+'.json')")+'<p>Open project, reference image or OBJ</p><input type=file accept=".json,.obj,image/*" onchange="importFile(this.files[0])"><hr>'+btn('PNG','png()')+btn('OBJ','model(false)')+btn('glTF','model(true)')+btn('Turntable','record(true)')+btn('Record view','record(false)')+'<p>Video captures six seconds. OBJ and glTF include strokes and surface meshes with cutouts.</p>'
 }[k]}
 function newPlane(o=center){onSurface=false;checkpoint();D.i=D.planes.push(['Plane '+(D.planes.length+1),o,R,U])-1;save();choose('Pen')}
 function planeOptions(i=D.i){
@@ -2988,6 +2998,96 @@ function planeCopyMap(source){
 function moveOnGuide(d,n,eye){
  const cos=dot(n,eye);
  return Math.abs(cos)<.04?planeProject(d,O,n):sub(d,mul(eye,dot(n,d)/cos))
+}
+// Named snapshots live outside drawing records. Read only thumbnails when browsing.
+async function objectCards(){
+ if(localMode)return Object.keys(localStorage).filter(k=>k.startsWith('folio2.data.card:')).map(k=>JSON.parse(localStorage[k]));
+ return new Promise((ok,fail)=>{
+  const req=db.transaction('data').objectStore('data').getAll(IDBKeyRange.bound('card:','card;'));
+  req.onsuccess=()=>ok(req.result);req.onerror=()=>fail(req.error)
+ })
+}
+function objectFrame(plane){
+ const u=unit(plane[2]),n=unit(cross(u,plane[3]));
+ return [u,cross(n,u),n]
+}
+function objectSnapshot(items,plane){
+ const [u,v,n]=objectFrame(plane),box=boundsOnPlane(items,['',O,u,v]);
+ return {s:JSON.parse(JSON.stringify(items)),basis:[u,v,n],origin:box.at(.5,.5),
+  size:[box.r-box.l,box.t-box.b,box.z-box.h]}
+}
+function objectCopies(record,original){
+ const ids=new Map(),basis=objectFrame(D.planes[D.i]);
+ const [,o]=D.planes[D.i],n=basis[2];
+ const target=planeProject(center,o,n);
+ function place(p){
+  if(original)return p.slice();
+  const r=sub(p,record.origin);
+  return basis.reduce((q,axis,i)=>add(q,mul(axis,dot(r,record.basis[i]))),target)
+ }
+ return JSON.parse(JSON.stringify(record.s)).map(t=>{
+  t.p=t.p.map(place);t.layer=D.layer??0;cloneSkin(t,ids);
+  if(t.group){
+   if(!ids.has(t.group))ids.set(t.group,uid());
+   t.group=ids.get(t.group)
+  }
+  return t
+ })
+}
+async function objectLibrary(){
+ if(anchors.length)return alert('Finish the current curve first.');
+ panel('Edit');$('aside h3').textContent='Objects';
+ const root=document.createElement('div');$('section').replaceChildren(root);
+ if(volatile){root.textContent='Persistent storage is unavailable. Save a project backup first.';return}
+ const doc=D,valid=()=>D===doc&&root.isConnected&&!$('aside').hidden;
+ const items=D.s.filter(s=>selected.size?selected.has(s):visibleInk(s));
+ root.innerHTML='<strong>'+(selected.size?'Save selection':'Save visible sketch')+'</strong><p>'+items.length+' elements · Reference images and guides excluded</p><input type=text maxlength=64 placeholder="Object name" aria-label="Object name" style="width:100%;padding:10px;font-size:16px">';
+ const name=root.querySelector('input');
+ const store=action(root,'Save object',async()=>{
+  if(!valid()||!items.length)return;
+  const title=name.value.trim();if(!title){name.focus();return}
+  const skins=new Set(items.filter(t=>t.skin).map(t=>t.skin.id)),included=new Set(items);
+  if(D.s.some(t=>t.skin&&skins.has(t.skin.id)&&!included.has(t)))return alert('Select all outlines of each fill or loft before saving.');
+  store.disabled=true;
+  try{
+   const obj=objectSnapshot(items,D.planes[D.i]),id=uid();
+   const card={id,name:title,date:Date.now(),size:obj.size,preview:previewImage({s:obj.s,images:[]},R,U)};
+   await writeShelf([['data','part:'+id,obj],['data','card:'+id,card]]);
+   if(valid())objectLibrary()
+  }catch{store.disabled=false;alert('Could not save this object. Check available storage.')}
+ },'on');store.disabled=!items.length;
+ root.insertAdjacentHTML('beforeend','<hr><strong>Saved objects</strong><p>Shared across drawings on this device. Insert at original size on the active layer.</p><select aria-label="Placement" style="width:100%;padding:8px"><option>Center on active plane</option><option>Original 3D position</option></select>');
+ const placement=root.querySelector('select');
+ let cards;
+ try{cards=await objectCards()}catch{root.insertAdjacentHTML('beforeend','<p>Unable to load objects.</p>');return}
+ if(!valid())return;
+ if(!cards.length)root.insertAdjacentHTML('beforeend','<p>Select a sketch and save it here to reuse it in another drawing.</p>');
+ for(const card of cards.sort((a,b)=>b.date-a.date)){
+  const block=document.createElement('div');root.append(block);
+  block.style='border-top:1px solid #bbb;margin-top:12px;padding-top:10px;overflow-wrap:anywhere';
+  const title=document.createElement('strong');title.textContent=card.name;
+  const image=document.createElement('img');image.src=card.preview;image.alt='';image.style='display:block;width:100%;max-height:110px;object-fit:contain';
+  const dims=document.createElement('div');dims.textContent=card.size.map(x=>measure(x<1e-8?0:x/2.2)).join(' × ');
+  block.append(title,image,dims);
+  const row=document.createElement('div');row.className='row';block.append(row);
+  const insert=action(row,'Insert',async()=>{
+   if(!canDraw())return alert('Show the active layer before inserting.');
+   insert.disabled=true;
+   try{
+    const obj=await readShelf('data','part:'+card.id);
+    if(!valid())return;
+    const copies=objectCopies(obj,placement.selectedIndex===1);
+    checkpoint();D.s=D.s.concat(copies);selected=new Set(copies);
+    onSurface=false;depth=false;hide();choose('Move');draw();
+    if(!await save())alert('Inserted in memory only. Export the drawing before closing.')
+   }catch{insert.disabled=false;alert('Unable to insert this object.')}
+  },'on');
+  action(row,'Delete',async()=>{
+   if(!confirm('Delete “'+card.name+'” from saved objects? Copies in drawings will stay.'))return;
+   try{await writeShelf([['data','card:'+card.id,null],['data','part:'+card.id,null]]);if(valid())objectLibrary()}
+   catch{alert('Could not delete the saved object.')}
+  })
+ }
 }
 function changeSelection(k,quick=false){
  const source=D.s.filter(s=>selected.has(s));
